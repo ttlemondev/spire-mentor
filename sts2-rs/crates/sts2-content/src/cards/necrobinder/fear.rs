@@ -8,6 +8,11 @@ pub(crate) fn play_fear(state: &mut CombatState, target: Option<CreatureUid>) ->
     let t = target.expect("Fear: enemy target required");
     // C# DamageVar(7), OnUpgrade Damage.UpgradeValueBy(1) → handled via the
     // central card_upgrades_generated table (base_damage 7 → 8); read current_damage.
+    if state.game_version >= sts2_core::GameVersion::V0_115_0 {
+        let vuln = if current_card_upgraded(state) { 3 } else { 2 };
+        apply_power_to_enemy(state, t, PowerKind::Vulnerable, vuln);
+        return EffectResult::Resolved;
+    }
     let dmg = current_damage(state);
     let _ = deal_damage_player_to_enemy(state, t, dmg);
     // C# PowerVar<VulnerablePower>(1); OnUpgrade Vulnerable.UpgradeValueBy(1) is a

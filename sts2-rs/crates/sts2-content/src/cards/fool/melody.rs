@@ -37,6 +37,14 @@ pub(crate) fn play_harmonic_shield(
     state: &mut CombatState,
     _t: Option<CreatureUid>,
 ) -> EffectResult {
+    if state.game_version >= sts2_core::GameVersion::V0_115_0 {
+        // Models.Cards/HarmonicShield.cs: each gain fires its own hooks.
+        let amount = current_block(state);
+        for _ in 0..=fool::melodies_this_turn(state) {
+            card_effects::gain_block_player(state, amount);
+        }
+        return EffectResult::Resolved;
+    }
     let base = var_by(state, (0, 0), (4, 6));
     let b = base + var_by(state, (5, 7), (4, 6)) * fool::melodies_this_turn(state);
     let _ = card_effects::gain_block_player(state, b);
@@ -65,6 +73,15 @@ pub(crate) fn play_rhythm_strike(state: &mut CombatState, t: Option<CreatureUid>
 
 /// `SteadyCadence.cs`: attack (10, +3), then `Draw(MelodiesThisTurn)`.
 pub(crate) fn play_steady_cadence(state: &mut CombatState, t: Option<CreatureUid>) -> EffectResult {
+    if state.game_version >= sts2_core::GameVersion::V0_115_0 {
+        let n = fool::melodies_this_turn(state);
+        if n > 0 {
+            let suspended = state.pending_draw_resume.is_some();
+            let _ = sts2_core::cards::draw_via_state(state, n);
+            crate::cards::draw_then::after_draw(state, suspended, DrawThen::LoseMelodies);
+        }
+        return EffectResult::Resolved;
+    }
     let t = target(t, "SteadyCadence");
     let _ = deal_damage_player_to_enemy(state, t, current_damage(state));
     let n = fool::melodies_this_turn(state);

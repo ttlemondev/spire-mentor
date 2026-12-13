@@ -66,14 +66,15 @@ Check("default is stable", GameVersionFormat.Default, "v0.107.1");
 
 // GameVersionFormat.EngineBuild: a hotfix (same major.minor, higher patch)
 // plays on its line's newest listed build; a new minor plays on nothing.
-string[] supportedBuilds = { "v0.107.1", "v0.111.0", "v0.113.0", "v0.114.0" };
+string[] supportedBuilds = { "v0.107.1", "v0.111.0", "v0.113.0", "v0.114.0", "v0.115.0" };
 Check("engine: exact build", GameVersionFormat.EngineBuild("v0.113.0", supportedBuilds), "v0.113.0");
 Check("engine: hotfix", GameVersionFormat.EngineBuild("v0.113.1", supportedBuilds), "v0.113.0");
 Check("engine: raw hotfix spelling", GameVersionFormat.EngineBuild(" 0.113.12 ", supportedBuilds), "v0.113.0");
 Check("engine: hotfix of an older line", GameVersionFormat.EngineBuild("v0.107.3", supportedBuilds), "v0.107.1");
 Check("engine: v0.111.1 stable", GameVersionFormat.EngineBuild("v0.111.1", supportedBuilds), "v0.111.0");
 Check("engine: newest base of the line", GameVersionFormat.EngineBuild("v0.113.5", new[] { "v0.113.0", "v0.113.4", "v0.113.6" }), "v0.113.4");
-Check("engine: new minor", GameVersionFormat.EngineBuild("v0.115.0", supportedBuilds), null);
+Check("engine: new minor", GameVersionFormat.EngineBuild("v0.116.0", supportedBuilds), null);
+Check("engine: v0.115 hotfix", GameVersionFormat.EngineBuild("v0.115.1", supportedBuilds), "v0.115.0");
 Check("engine: v0.114 is its own build", GameVersionFormat.EngineBuild("v0.114.0", supportedBuilds), "v0.114.0");
 Check("engine: v0.114 hotfix", GameVersionFormat.EngineBuild("0.114.2", supportedBuilds), "v0.114.0");
 Check("engine: older than the line", GameVersionFormat.EngineBuild("v0.107.0", supportedBuilds), null);

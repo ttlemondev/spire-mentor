@@ -3203,6 +3203,8 @@ pub struct PendingDrawResume {
 /// [`PendingDrawResume`] in place and has no room to spare.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum DrawThen {
+    /// v0.115.0 Models.Cards/SteadyCadence.cs clears melodies after drawing.
+    LoseMelodies,
     #[default]
     None,
     /// BigBang.cs:41-45 (both builds): GainStars(1), GainEnergy(1), Forge(5).
@@ -13743,12 +13745,12 @@ fn resolve_apply_sly_in_hand(state: &mut CombatState, pc: &PendingChoice, select
 }
 
 fn resolve_apply_ethereal_in_hand(state: &mut CombatState, pc: &PendingChoice, selection: &[u8]) {
-    let Some(uid) = selected_card_uid(pc, selection) else {
-        return;
-    };
-    let idx = uid.0.get() as usize - 1;
-    if let Some(card) = state.cards.get_mut(idx) {
-        crate::card_effects::apply_ethereal_keyword(card);
+    for &pick in selection {
+        if let Some(uid) = selected_card_uid(pc, &[pick]) {
+            if let Some(card) = state.cards.get_mut(uid.0.get() as usize - 1) {
+                crate::card_effects::apply_ethereal_keyword(card);
+            }
+        }
     }
 }
 

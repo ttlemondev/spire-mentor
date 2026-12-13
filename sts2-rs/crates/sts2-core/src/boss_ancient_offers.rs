@@ -258,7 +258,8 @@ fn roll_orobas(
         // OptionPool2 (decomp Orobas.cs:28-39).
         crate::GameVersion::V0_111_0
         | crate::GameVersion::V0_113_0
-        | crate::GameVersion::V0_114_0 => (
+        | crate::GameVersion::V0_114_0
+        | crate::GameVersion::V0_115_0 => (
             &[ElectricShrymp, GlassEye, item],
             &[AlchemicalCoffer, Driftwood, RadiantPearl, SandCastle],
         ),
@@ -465,7 +466,8 @@ fn roll_darv(version: crate::GameVersion, rng: &mut Rng, cond: &AncientCondition
         // `== 2`). Decomp Darv.cs:172-197.
         crate::GameVersion::V0_111_0
         | crate::GameVersion::V0_113_0
-        | crate::GameVersion::V0_114_0 => {
+        | crate::GameVersion::V0_114_0
+        | crate::GameVersion::V0_115_0 => {
             if cond.act_index == 1 {
                 sets.push(&[Ectoplasm]);
                 sets.push(&[Sozu]);

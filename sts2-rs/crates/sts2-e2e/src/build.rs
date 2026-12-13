@@ -46,7 +46,7 @@ pub fn resolve(raw: Option<&str>) -> Result<GameVersion, String> {
         .map_err(|e| format!("{BUILD_ENV}={raw:?}: {e}"))?;
     match gv {
         GameVersion::V0_111_0 | GameVersion::V0_113_0 | GameVersion::V0_114_0 => Ok(gv),
-        other @ GameVersion::V0_107_1 => Err(format!(
+        other @ (GameVersion::V0_107_1 | GameVersion::V0_115_0) => Err(format!(
             "{BUILD_ENV}={raw:?}: an e2e lane does not play {other}"
         )),
     }
@@ -137,7 +137,7 @@ impl<T> PerBuild<T> {
     pub(crate) fn get(&self, f: impl FnOnce() -> T) -> &T {
         match current() {
             GameVersion::V0_113_0 => &self.v0113,
-            GameVersion::V0_114_0 => &self.v0114,
+            GameVersion::V0_114_0 | GameVersion::V0_115_0 => &self.v0114,
             // `resolve` admits no v0.107.1.
             GameVersion::V0_111_0 | GameVersion::V0_107_1 => &self.v0111,
         }
@@ -150,7 +150,7 @@ impl<T> PerBuild<T> {
 pub(crate) fn pick<T>(v0111: T, v0113: T, v0114: T) -> T {
     match current() {
         GameVersion::V0_113_0 => v0113,
-        GameVersion::V0_114_0 => v0114,
+        GameVersion::V0_114_0 | GameVersion::V0_115_0 => v0114,
         GameVersion::V0_111_0 | GameVersion::V0_107_1 => v0111,
     }
 }

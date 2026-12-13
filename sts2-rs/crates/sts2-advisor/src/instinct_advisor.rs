@@ -30,7 +30,7 @@ pub const INSTINCT_CHARACTERS: [&str; 5] =
 /// The build the student was trained on, and a run's fallback build.
 pub const INSTINCT_GAME_VERSION: &str = "v0.111.0";
 /// The builds Instinct plays, each on its own rules.
-pub const INSTINCT_GAME_VERSIONS: [&str; 3] = ["v0.111.0", "v0.113.0", "v0.114.0"];
+pub const INSTINCT_GAME_VERSIONS: [&str; 4] = ["v0.111.0", "v0.113.0", "v0.114.0", "v0.115.0"];
 /// The weights, relative to the data root.
 pub const WEIGHTS_RELPATH: &str = "data/e2e/allchar_e2e_d11000_ema0999.e2ew";
 /// The Fool's v0.113.0 student (GH #1535), relative to the data root: it
@@ -45,7 +45,7 @@ pub const FOOL_V0114_WEIGHTS_RELPATH: &str = "data/e2e/fool_e2e_v0114_d1650_ema0
 /// [`FOOL_V0114_WEIGHTS_RELPATH`]'s build.
 pub const FOOL_V0114_GAME_VERSION: &str = "v0.114.0";
 /// The builds Instinct plays the Fool on, each on its own rules.
-pub const FOOL_GAME_VERSIONS: [&str; 2] = [FOOL_GAME_VERSION, FOOL_V0114_GAME_VERSION];
+pub const FOOL_GAME_VERSIONS: [&str; 3] = [FOOL_GAME_VERSION, FOOL_V0114_GAME_VERSION, "v0.115.0"];
 
 /// Whether the board's character is the Fool (whose nets are
 /// [`FOOL_WEIGHTS_RELPATH`] and [`FOOL_V0114_WEIGHTS_RELPATH`]).
@@ -53,9 +53,9 @@ fn is_fool(state: &Value) -> bool {
     norm_char(get(get(state, "run_state"), "character")) == "fool"
 }
 
-/// Whether the board is a v0.114.0 game (the Fool's v0.114.0 net's).
-fn is_v0114(state: &Value) -> bool {
-    matches!(crate::headless::game_version(state), Ok(Some(v)) if v == FOOL_V0114_GAME_VERSION)
+/// Reuse the v0.114.0 student on v0.115.0, keeping the actual engine build.
+fn uses_fool_v0114(state: &Value) -> bool {
+    matches!(crate::headless::game_version(state), Ok(Some(v)) if v == FOOL_V0114_GAME_VERSION || v == "v0.115.0")
 }
 
 /// Why Instinct did not answer.
@@ -246,7 +246,7 @@ impl InstinctAdvisor {
             return None;
         }
         match self.fool_v0114_weights.as_deref() {
-            Some(w) if is_v0114(state) => Some((true, Some(w))),
+            Some(w) if uses_fool_v0114(state) => Some((true, Some(w))),
             _ => Some((false, self.fool_weights.as_deref())),
         }
     }
@@ -1034,7 +1034,7 @@ mod tests {
         let fool = json!({"run_state": {"character": "FOOL"}, "game_version": "v0.111.0"});
         assert_eq!(
             InstinctAdvisor::eligibility(&fool).as_deref(),
-            Some("Instinct plays the Fool on v0.113.0 and v0.114.0 only (this game is v0.111.0)")
+            Some("Instinct plays the Fool on v0.113.0, v0.114.0 and v0.115.0 only (this game is v0.111.0)")
         );
         let fool_new = json!({"run_state": {"character": "FOOL"}, "game_version": "v0.113.0"});
         assert_eq!(InstinctAdvisor::eligibility(&fool_new), None);
@@ -1045,7 +1045,7 @@ mod tests {
         let legacy = json!({"run_state": {"character": "IRONCLAD"}});
         assert_eq!(
             InstinctAdvisor::eligibility(&legacy).as_deref(),
-            Some("Instinct plays v0.111.0, v0.113.0 and v0.114.0 only (this game is v0.107.1)")
+            Some("Instinct plays v0.111.0, v0.113.0, v0.114.0 and v0.115.0 only (this game is v0.107.1)")
         );
         assert_eq!(engine_game_version(&legacy), INSTINCT_GAME_VERSION);
         assert_eq!(engine_game_version(&ok), "v0.113.0");
@@ -1065,7 +1065,7 @@ mod tests {
         let fool = json!({"run_state": {"character": "FOOL"}, "game_version": "v0.114.0"});
         assert_eq!(InstinctAdvisor::eligibility(&fool), None);
         assert_eq!(engine_game_version(&fool), "v0.114.0");
-        let unknown = json!({"run_state": {"character": "SILENT"}, "game_version": "v0.115.0"});
+        let unknown = json!({"run_state": {"character": "SILENT"}, "game_version": "v0.116.0"});
         assert!(crate::headless::game_version(&unknown).is_err());
     }
 
@@ -1092,6 +1092,9 @@ mod tests {
             Some((true, Some(new.as_path())))
         );
         let silent = json!({"run_state": {"character": "SILENT"}, "game_version": "v0.114.0"});
+        let live = fool("v0.115.0");
+        assert_eq!(adv.fool_for(&live), Some((true, Some(new.as_path()))));
+        assert_eq!(engine_game_version(&live), "v0.115.0");
         assert_eq!(adv.fool_for(&silent), None);
         let only_old =
             InstinctAdvisor::new(PathBuf::from("/nonexistent.e2ew")).with_fool(old.clone());
@@ -1113,7 +1116,7 @@ mod tests {
             .collect();
         assert_eq!(
             fool_builds,
-            [&json!("v0.113.0"), &json!("v0.114.0")],
+            [&json!("v0.113.0"), &json!("v0.114.0"), &json!("v0.115.0")],
             "{log:?}"
         );
         let t = adv.lock();

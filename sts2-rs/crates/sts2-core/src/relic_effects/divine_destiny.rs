@@ -31,7 +31,8 @@ pub(crate) const fn divine_destiny_stars(version: crate::GameVersion) -> i8 {
         crate::GameVersion::V0_107_1 => 6,
         crate::GameVersion::V0_111_0
         | crate::GameVersion::V0_113_0
-        | crate::GameVersion::V0_114_0 => 7,
+        | crate::GameVersion::V0_114_0
+        | crate::GameVersion::V0_115_0 => 7,
     }
 }
 

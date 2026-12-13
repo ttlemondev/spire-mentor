@@ -429,10 +429,21 @@ pub fn shoot_arrow_at_target_with(
     // [decompiled C# omitted — see the cited path]
     if state.game_version >= crate::GameVersion::V0_114_0 && !is_alive(state, target) {
         attack_skipped(state);
+        if from_card && state.game_version >= crate::GameVersion::V0_115_0 {
+            remove_player_power(state, PowerKind::ShowOff);
+        }
         fool_mut(state).arrows[slot].status = ArrowStatus::Retrieved;
         return true;
     }
     action(state);
+    // v0.115.0 Models.Powers/{DislikeYou,ShowOff}Power.cs. Consume after
+    // the whole command so a multi-hit shot keeps the multiplier on every hit.
+    if state.game_version >= crate::GameVersion::V0_115_0 {
+        crate::card_effects::remove_creature_power(state, target, PowerKind::DislikeYou);
+        if from_card {
+            remove_player_power(state, PowerKind::ShowOff);
+        }
+    }
     impale(state, target, slot);
     true
 }
@@ -743,10 +754,12 @@ fn after_arrow_dislodged(state: &mut CombatState) {
     // player turn it fired in (reset by every player `BeforeSideTurnStart`,
     // an extra turn's included, so `turn_number`, not `round`).
     let round = i32::from(state.turn_number());
+    // v0.115.0 Models.Powers/YahPower.cs has no once-per-turn limit.
+    let repeat = state.game_version >= crate::GameVersion::V0_115_0;
     let mut yah_energy = 0;
     for uid in state.player_power_uids() {
         if let Some(p) = state.powers.get_mut_by_id(uid.0) {
-            if p.kind == PowerKind::Yah && p.amount > 0 && p.counter != round {
+            if p.kind == PowerKind::Yah && p.amount > 0 && (repeat || p.counter != round) {
                 p.counter = round;
                 yah_energy += p.amount;
             }
@@ -917,6 +930,16 @@ pub fn finished_this_turn(state: &CombatState, tag: CardTag) -> i32 {
         return 0;
     };
     melody_now(state).map_or(0, |m| i32::from(m.finished[i]))
+}
+
+/// v0.115.0 Commands/MelodyCmd.cs: a new first play and completion can
+/// occur after the reset. Preserve the count of actual cards played.
+pub fn lose_melodies(state: &mut CombatState) {
+    let m = melody_now_mut(state);
+    m.started = [0; 3];
+    m.first_started_seq = [0; 3];
+    m.finished = [0; 3];
+    fool_mut(state).lullaby_round = None;
 }
 
 /// `MelodyCmd.MelodiesThisTurn`: distinct notes finished this turn.
@@ -1225,6 +1248,20 @@ pub fn after_card_played_power(
         // damage to every hittable enemy (one multi-target command).
         PowerKind::ViolentChord if tags.contains(CardTag::Wah) => {
             if finished_play_was_first(state, CardTag::Wah) {
+                // v0.115.0 Models.Powers/ViolentChordPower.cs: CombatTargets.
+                if state.game_version >= crate::GameVersion::V0_115_0 {
+                    if let Some(t) = state.get_random_enemy() {
+                        crate::damage::apply_damage(
+                            state,
+                            CreatureRef::Player,
+                            t,
+                            amount,
+                            ValueProps::UNPOWERED,
+                            None,
+                        );
+                    }
+                    return;
+                }
                 let targets: SmallVec<[CreatureUid; 4]> = state
                     .enemy_uids
                     .iter()
@@ -1295,7 +1332,11 @@ pub fn after_card_played_power(
                 && state.game_version >= crate::GameVersion::V0_114_0
                 && finished_play_was_first(state, CardTag::Ki) =>
         {
-            tune_upgrade_hand(state, amount);
+            if state.game_version >= crate::GameVersion::V0_115_0 {
+                apply_to_player(state, PowerKind::Aim, amount);
+            } else {
+                tune_upgrade_hand(state, amount);
+            }
         }
         _ => {}
     }

@@ -83,6 +83,12 @@ pub(crate) fn play_self_power(state: &mut CombatState, _t: Option<CreatureUid>) 
     } else {
         (base, up)
     };
+    let (base, up) = match kind {
+        PowerKind::Lullaby if state.game_version >= sts2_core::GameVersion::V0_115_0 => (16, 20),
+        PowerKind::Tune if state.game_version >= sts2_core::GameVersion::V0_115_0 => (8, 11),
+        PowerKind::Yah if state.game_version >= sts2_core::GameVersion::V0_115_0 => (1, 1),
+        _ => (base, up),
+    };
     let n = var(state, base, up);
     apply_to_player(state, kind, n);
     EffectResult::Resolved
@@ -228,7 +234,11 @@ pub(crate) fn play_show_off(state: &mut CombatState, _t: Option<CreatureUid>) ->
     let increased = card_effects::resolving_card_inst(state)
         .map_or(0, |c| c.combat_var(sts2_core::cards::VarKey::Generic));
     apply_to_player(state, PowerKind::Aim, 5 + increased);
-    let n = var(state, 2, 3);
+    let n = if state.game_version >= sts2_core::GameVersion::V0_115_0 {
+        var(state, 3, 4)
+    } else {
+        var(state, 2, 3)
+    };
     apply_to_player(state, PowerKind::ShowOff, n);
     if let (Some(uid), Some(p)) = (uid, last_player_power_mut(state, PowerKind::ShowOff)) {
         p.counter = i32::try_from(uid.0.get()).unwrap_or(0);

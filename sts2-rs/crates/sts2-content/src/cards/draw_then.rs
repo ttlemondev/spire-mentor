@@ -13,6 +13,7 @@ use super::status::helpers::spawn_burn;
 pub fn run(state: &mut CombatState, tail: DrawThen) {
     match tail {
         DrawThen::None => {}
+        DrawThen::LoseMelodies => sts2_core::fool::lose_melodies(state),
         DrawThen::BigBang => {
             // BigBang.cs:42-45 (both builds): GainStars, GainEnergy, Forge.
             state.gain_stars(1);

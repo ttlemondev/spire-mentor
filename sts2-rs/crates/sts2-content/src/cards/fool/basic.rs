@@ -236,7 +236,12 @@ pub(crate) fn play_optimism(state: &mut CombatState, _t: Option<CreatureUid>) ->
     }
     if !sadness.is_empty() {
         let n = i32::try_from(sadness.len()).unwrap_or(i32::MAX);
-        draw_then(state, n, DrawThen::None);
+        let each = if state.game_version >= sts2_core::GameVersion::V0_115_0 {
+            var(state, 1, 2)
+        } else {
+            1
+        };
+        draw_then(state, n * each, DrawThen::None);
     }
     EffectResult::Resolved
 }

@@ -823,6 +823,7 @@ mod tests {
     #[test]
     fn a_later_builds_potion_is_held() {
         let mut msg = wire();
+        msg["run_state"]["character"] = json!("FOOL");
         let fool = sts2_core::potions::PotionKind::V0113_ONLY[0].python_name();
         msg["run_state"]["potions"] = json!([
             {"slot": 0, "id": "Ambergris", "entry": "AMBERGRIS"},
@@ -830,6 +831,7 @@ mod tests {
         ]);
         let mut warnings = Vec::new();
         let snap = run_snapshot(msg.as_object().unwrap(), &mut warnings).unwrap();
+        assert_eq!(snap.character, "Fool");
         assert_eq!(
             snap.potions,
             vec!["AMBERGRIS".to_string(), fool.to_string()],

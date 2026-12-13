@@ -52,7 +52,12 @@ pub fn spec_for(spec: CardSpec, version: GameVersion) -> CardSpec {
     if !is_v0114(version) {
         return spec;
     }
-    v0114_spec(spec).unwrap_or(spec)
+    let spec = v0114_spec(spec).unwrap_or(spec);
+    if version >= GameVersion::V0_115_0 {
+        super::v0115::spec(spec)
+    } else {
+        spec
+    }
 }
 
 /// `true` from game build v0.114.0 on.
@@ -423,6 +428,11 @@ fn v0111_spec(mut s: CardSpec) -> Option<CardSpec> {
 /// [`super::card_upgrades_generated::upgrade_delta`]).
 #[must_use]
 pub fn upgrade_delta_for(card_id: CardId, version: GameVersion) -> Option<CardUpgradeDelta> {
+    if version >= GameVersion::V0_115_0 {
+        if let Some(delta) = super::v0115::upgrade(card_id) {
+            return delta;
+        }
+    }
     if is_v0114(version) {
         if let Some(delta) = v0114_upgrade_delta(card_id) {
             return delta;
@@ -603,7 +613,8 @@ pub fn can_be_generated_in_combat(card_id: CardId, version: GameVersion) -> bool
 /// v0.107.1. Rarity-only changes do not count: rarity is not on the POD.
 #[must_use]
 pub fn pod_changes_in(card_id: CardId, version: GameVersion) -> bool {
-    (is_v0111(version) && v0111_pods().contains_key(&(card_id, false)))
+    (version >= GameVersion::V0_115_0 && super::v0115::changed(card_id))
+        || (is_v0111(version) && v0111_pods().contains_key(&(card_id, false)))
         || (is_v0113(version) && v0113_pods().contains_key(&(card_id, false)))
         || (is_v0114(version) && v0114_pods().contains_key(&(card_id, false)))
 }
@@ -797,6 +808,9 @@ pub fn card_pod_for(
     upgraded: bool,
     version: GameVersion,
 ) -> Option<sts2_core::cards::Card> {
+    if version >= GameVersion::V0_115_0 && super::v0115::changed(card_id) {
+        return build_pod_in(card_id, upgraded, version);
+    }
     if is_v0114(version) {
         if let Some(card) = v0114_pods().get(&(card_id, upgraded)) {
             return Some(*card);

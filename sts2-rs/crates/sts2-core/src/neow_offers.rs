@@ -289,7 +289,8 @@ pub fn curse_pool_for(version: crate::GameVersion) -> &'static [NeowRelic] {
         // v0.111.0: CurseOptions grew 8 -> 10 (decomp Neow.cs:96).
         crate::GameVersion::V0_111_0
         | crate::GameVersion::V0_113_0
-        | crate::GameVersion::V0_114_0 => CURSE_POOL_V0111,
+        | crate::GameVersion::V0_114_0
+        | crate::GameVersion::V0_115_0 => CURSE_POOL_V0111,
     }
 }
 

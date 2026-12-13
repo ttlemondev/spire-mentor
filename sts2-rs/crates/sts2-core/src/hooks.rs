@@ -7014,6 +7014,13 @@ pub fn after_turn_end(
     match power.kind {
         // v0.113.0 Fool one-turn powers: removed when the owner's side turn
         // ends (`participants.Contains(Owner)`).
+        // v0.115.0 Models.Powers/{KiVerse,ShowOff,DislikeYou}Power.cs:
+        // these effects wait for a qualifying play across turn boundaries.
+        PowerKind::KiVerse | PowerKind::ShowOff | PowerKind::DislikeYou
+            if state.game_version >= crate::GameVersion::V0_115_0 =>
+        {
+            None
+        }
         PowerKind::Quietus | PowerKind::Encore | PowerKind::KiVerse | PowerKind::ShowOff => {
             let owner = owner_of_listener(state, listener)?;
             if !is_turn_end_participant(state, owner, ctx) {
@@ -8534,6 +8541,9 @@ pub fn after_turn_end(
             Some(effects)
         }
         PowerKind::Tainted => {
+            if state.game_version >= crate::GameVersion::V0_115_0 {
+                return None;
+            }
             // C# `TaintedPower.AfterSideTurnEnd` (v0.107.1,
             // `TaintedPower.cs:32-39`): `if (side == CombatSide.Enemy) {
             // Flash(); await PowerCmd.Remove(this); }`. Tainted sits on the
@@ -9021,6 +9031,13 @@ pub fn before_side_turn_start(
     };
     let power = state.powers.get_by_id(uid.0)?;
     match power.kind {
+        // v0.115.0 Models.Powers/TaintedPower.cs resets on extra turns too.
+        PowerKind::Tainted
+            if state.game_version >= crate::GameVersion::V0_115_0
+                && is_turn_end_participant(state, owner_of_listener(state, listener)?, ctx) =>
+        {
+            Some(smallvec::smallvec![Effect::RemovePower { listener }])
+        }
         PowerKind::Unmovable => {
             let owner = owner_of_listener(state, listener)?;
             if creature_ref_side(owner) != ctx.side {
@@ -10140,7 +10157,8 @@ pub fn after_death(
         // player power, so "other side" is the enemy side.
         PowerKind::Compost
             if state.game_version >= crate::GameVersion::V0_113_0
-                && ctx.dead_side == Side::Enemy =>
+                && (ctx.dead_side == Side::Enemy
+                    || state.game_version >= crate::GameVersion::V0_115_0) =>
         {
             let mut effects = SmallVec::new();
             effects.push(Effect::GainEnergyEveryPlayer {
@@ -10439,6 +10457,8 @@ fn dispatch_after_death_player_powers_seated(state: &mut CombatState, ctx: &Afte
     // alone.
     if ctx.dead_side == Side::Enemy
         && state.powers.present_kinds().contains(PowerKind::ShowOff)
+        && (state.game_version < crate::GameVersion::V0_115_0
+            || crate::fool::fool(state).is_some_and(|f| f.arrow_attack_depth > 0))
         && crate::card_effects::should_owner_death_trigger_fatal(state, ctx.dead)
     {
         crate::fool::show_off_after_death(state);
@@ -20074,6 +20094,7 @@ pub fn collect_before_side_turn_start(
 /// [`collect_before_side_turn_start`]'s power walk. See
 /// [`MODIFY_DAMAGE_ADDITIVE_KINDS`] on drift safety.
 const BEFORE_SIDE_TURN_START_KINDS: crate::PowerKindSet = crate::PowerKindSet::from_kinds(&[
+    PowerKind::Tainted,
     PowerKind::Aggression,
     PowerKind::HardenedShell,
     PowerKind::Plating,

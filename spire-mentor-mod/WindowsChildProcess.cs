@@ -20,14 +20,9 @@ internal sealed class WindowsChildProcess : IAdvisorChild
     private WindowsChildProcess(Process process, Stream stdout, Stream stderr)
     {
         Process = process;
-        // Match Process.StandardOutput/StandardError, including GUI processes
-        // without a console (Python then writes using the Windows ANSI code page).
-        int codePage = (int)GetConsoleCP();
-        if (codePage == 0)
-        {
-            codePage = (int)GetACP();
-        }
-        Encoding encoding = CodePagesEncodingProvider.Instance.GetEncoding(codePage) ?? Encoding.GetEncoding(codePage);
+        // The native advisor writes UTF-8, including when Godot launches
+        // without a console. The Windows ANSI code page corrupts Chinese logs.
+        Encoding encoding = Console.OutputEncoding;
         StandardOutput = new StreamReader(stdout, encoding);
         StandardError = new StreamReader(stderr, encoding);
     }
@@ -208,10 +203,4 @@ internal sealed class WindowsChildProcess : IAdvisorChild
 
     [DllImport("kernel32.dll", SetLastError = true)]
     private static extern bool TerminateProcess(SafeProcessHandle process, uint exitCode);
-
-    [DllImport("kernel32.dll")]
-    private static extern uint GetConsoleCP();
-
-    [DllImport("kernel32.dll")]
-    private static extern uint GetACP();
 }

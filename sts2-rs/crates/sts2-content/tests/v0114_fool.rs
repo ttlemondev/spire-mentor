@@ -864,3 +864,60 @@ fn tune_waits_for_a_select_in_lost_lutes_auto_play() {
         "Tune upgraded one drawn Defend: {defends:?}"
     );
 }
+
+// v0.115.0 Models.Cards/{SteadyCadence,HarmonicShield,Tune}.cs and
+// Commands/MelodyCmd.cs. Reuse the same combat harness for the next build.
+const V115: GameVersion = GameVersion::V0_115_0;
+
+#[test]
+fn cadence_resets_the_notes_and_the_first_ki_trigger() {
+    let mut s = fresh(V115);
+    play(&mut s, CardId::TuneCard, false, None);
+    play(&mut s, CardId::KiHop, false, Some(0));
+    assert_eq!(player_power(&s, PowerKind::Aim), 8);
+    assert_eq!(fool::melodies_this_turn(&s), 1);
+    let block = s.player.block;
+    play(&mut s, CardId::HarmonicShield, true, None);
+    assert_eq!(s.player.block, block + 14);
+    push_draw(&mut s, CardId::StrikeFool);
+    let hp = enemy_hp(&s);
+    play(&mut s, CardId::SteadyCadence, false, None);
+    assert_eq!(enemy_hp(&s), hp);
+    assert!(hand_ids(&s).contains(&CardId::StrikeFool));
+    assert_eq!(fool::melodies_this_turn(&s), 0);
+    play(&mut s, CardId::KiHop, false, Some(0));
+    assert_eq!(player_power(&s, PowerKind::Aim), 16);
+}
+
+#[test]
+fn v115_shot_consumes_dislike_only_after_both_hits() {
+    let mut s = fresh(V115);
+    play(&mut s, CardId::DislikeYouCard, false, Some(0));
+    let before = enemy_hp(&s);
+    play(&mut s, CardId::TwinShot, false, Some(0));
+    assert_eq!(enemy_hp(&s), before - 24);
+    fool::gain_arrow_slot(&mut s);
+    play(&mut s, CardId::TwinShot, false, Some(0));
+    assert_eq!(enemy_hp(&s), before - 40);
+}
+
+#[test]
+fn v115_necrobinder_pods_leave_previous_build_untouched() {
+    let pod = |id, up, v| card_pod_from_id_for(id, up, v).unwrap();
+    assert_eq!(
+        pod(CardId::Fear, true, V115).card_type,
+        sts2_core::cards::CardType::Skill
+    );
+    assert_eq!(
+        pod(CardId::Fear, true, V114).card_type,
+        sts2_core::cards::CardType::Attack
+    );
+    for (id, base, up) in [
+        (CardId::DeathMarch, 4, 6),
+        (CardId::Sow, 12, 16),
+        (CardId::BlightStrike, 9, 11),
+    ] {
+        assert_eq!(pod(id, false, V115).base_damage, base);
+        assert_eq!(pod(id, true, V115).base_damage, up);
+    }
+}

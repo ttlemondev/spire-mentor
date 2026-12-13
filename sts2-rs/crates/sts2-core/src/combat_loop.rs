@@ -6719,6 +6719,10 @@ fn attacker_suck_amount(state: &CombatState, attacker: CreatureUid) -> i32 {
 /// own `UnblockedDamage` — i.e. an Osty-redirected hit that costs the pet HP
 /// is a counted hit.
 fn player_side_hp(state: &CombatState) -> i32 {
+    // v0.115.0 Models.Powers/SuckPower.cs excludes pet damage.
+    if state.game_version >= crate::GameVersion::V0_115_0 {
+        return state.player.current_hp;
+    }
     let mut hp = state.player.current_hp;
     if let Some(pet) = state.player.pet_uid {
         if let Some(c) = state.creatures.iter().find(|c| c.id == pet.0) {
@@ -9627,7 +9631,8 @@ pub(crate) fn history_course_replays(
         ),
         crate::GameVersion::V0_111_0
         | crate::GameVersion::V0_113_0
-        | crate::GameVersion::V0_114_0 => card_type == crate::cards::CardType::Attack,
+        | crate::GameVersion::V0_114_0
+        | crate::GameVersion::V0_115_0 => card_type == crate::cards::CardType::Attack,
     }
 }
 

@@ -106,7 +106,7 @@ fn build_pools(version: GameVersion) -> &'static BuildPools {
         GameVersion::V0_107_1 => 0,
         GameVersion::V0_111_0 => 1,
         GameVersion::V0_113_0 => 2,
-        GameVersion::V0_114_0 => 3,
+        GameVersion::V0_114_0 | GameVersion::V0_115_0 => 3,
     }]
 }
 

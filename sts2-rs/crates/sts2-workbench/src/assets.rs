@@ -274,11 +274,13 @@ impl AssetResolver {
         static V0_111_0: OnceLock<AssetResolver> = OnceLock::new();
         static V0_113_0: OnceLock<AssetResolver> = OnceLock::new();
         static V0_114_0: OnceLock<AssetResolver> = OnceLock::new();
+        static V0_115_0: OnceLock<AssetResolver> = OnceLock::new();
         let cell = match version {
             GameVersion::V0_107_1 => &V0_107_1,
             GameVersion::V0_111_0 => &V0_111_0,
             GameVersion::V0_113_0 => &V0_113_0,
             GameVersion::V0_114_0 => &V0_114_0,
+            GameVersion::V0_115_0 => &V0_115_0,
         };
         cell.get_or_init(|| {
             let d = data::data_for(version);

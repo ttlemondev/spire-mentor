@@ -446,7 +446,8 @@ impl CardRarityOdds {
             // v0.111.0: cumulative `rare + uncommon` (decomp CardRarityOdds.cs:129).
             crate::GameVersion::V0_111_0
             | crate::GameVersion::V0_113_0
-            | crate::GameVersion::V0_114_0 => odds.uncommon + odds.rare,
+            | crate::GameVersion::V0_114_0
+            | crate::GameVersion::V0_115_0 => odds.uncommon + odds.rare,
         };
         let result = if roll_val < odds.rare {
             RewardRarity::Rare

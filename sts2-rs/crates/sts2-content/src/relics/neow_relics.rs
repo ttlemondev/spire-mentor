@@ -385,7 +385,8 @@ fn listener_neows_bones(rs: &mut RunState) -> EffectResult {
         // DowsingRod + NeowsSacrifice.
         sts2_core::GameVersion::V0_111_0
         | sts2_core::GameVersion::V0_113_0
-        | sts2_core::GameVersion::V0_114_0 => NEOWS_BONES_VALID_POOL_V0111.to_vec(),
+        | sts2_core::GameVersion::V0_114_0
+        | sts2_core::GameVersion::V0_115_0 => NEOWS_BONES_VALID_POOL_V0111.to_vec(),
     };
     // v0.113.0: `list.UnstableShuffle(PlayerRng.NonCombatGeneration)` (same
     // Fisher-Yates, new stream).

@@ -56,36 +56,41 @@ pub(crate) fn play_sculpting_strike(
             })
         })
         .collect();
-    match candidates.as_slice() {
-        [] => {}
-        &[uid] => {
+    // v0.115.0 Models.Cards/SculptingStrike.cs: upgrade selects two.
+    let count =
+        if state.game_version >= sts2_core::GameVersion::V0_115_0 && current_card_upgraded(state) {
+            2
+        } else {
+            1
+        };
+    if candidates.len() <= usize::from(count) {
+        for uid in candidates {
             let idx = uid.0.get() as usize - 1;
             if let Some(card) = state.cards.get_mut(idx) {
                 card_effects::apply_ethereal_keyword(card);
             }
         }
-        _ => {
-            let options: Vec<sts2_core::ChoiceOption> = candidates
-                .iter()
-                .filter_map(|&uid| {
-                    let idx = uid.0.get() as usize - 1;
-                    let card = state.cards.get(idx)?;
-                    Some(sts2_core::ChoiceOption {
-                        card_id: card.card_id,
-                        upgraded: card.upgraded,
-                        card_uid: Some(uid),
-                        source_pile: Some(sts2_core::cards::PileKind::Hand),
-                    })
+    } else {
+        let options: Vec<sts2_core::ChoiceOption> = candidates
+            .iter()
+            .filter_map(|&uid| {
+                let idx = uid.0.get() as usize - 1;
+                let card = state.cards.get(idx)?;
+                Some(sts2_core::ChoiceOption {
+                    card_id: card.card_id,
+                    upgraded: card.upgraded,
+                    card_uid: Some(uid),
+                    source_pile: Some(sts2_core::cards::PileKind::Hand),
                 })
-                .collect();
-            state.request_card_choice(
-                sts2_core::ChoiceKind::ApplyEtherealInHand,
-                options,
-                1,
-                1,
-                false,
-            );
-        }
+            })
+            .collect();
+        state.request_card_choice(
+            sts2_core::ChoiceKind::ApplyEtherealInHand,
+            options,
+            count,
+            count,
+            false,
+        );
     }
     EffectResult::Resolved
 }
