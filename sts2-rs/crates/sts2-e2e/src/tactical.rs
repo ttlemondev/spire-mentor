@@ -17,6 +17,7 @@ use crate::vocab::{self, Reg};
 const HITS_TSV: &str = include_str!("../data/hits_v0111.tsv");
 const HITS_TSV_V0113: &str = include_str!("../data/hits_v0113.tsv");
 const HITS_TSV_V0114: &str = include_str!("../data/hits_v0114.tsv");
+const HITS_TSV_V0115: &str = include_str!("../data/hits_v0115.tsv");
 
 fn hits_table() -> &'static HashMap<u16, f32> {
     static H: crate::build::PerBuild<HashMap<u16, f32>> = crate::build::PerBuild::new();
@@ -24,7 +25,7 @@ fn hits_table() -> &'static HashMap<u16, f32> {
     #[allow(clippy::disallowed_methods)]
     H.get(|| {
         let mut m = HashMap::new();
-        let tsv = crate::build::pick(HITS_TSV, HITS_TSV_V0113, HITS_TSV_V0114);
+        let tsv = crate::build::pick(HITS_TSV, HITS_TSV_V0113, HITS_TSV_V0114, HITS_TSV_V0115);
         for line in tsv.lines() {
             if line.is_empty() || line.starts_with('#') {
                 continue;

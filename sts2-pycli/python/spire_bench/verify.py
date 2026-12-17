@@ -24,10 +24,14 @@ from pathlib import Path
 from typing import Any
 
 from spire_bench.chain import add_reply, add_trigger, new_chain
-from spire_bench.episode import _digest
+from spire_bench.episode import past_round_cap, reply_digest
 from spire_bench.keys import episode_key, episode_label
+from spire_bench.protocol import STANDARD
 from spire_bench.season import check_reveal
 from spire_bench.worker import RefereeWorker, WorkerError, engine_hash
+
+#: The transcript formats this verifier replays (``reply_digest``).
+KNOWN_PROTOCOLS = ("0.2", "0.3")
 
 
 def _check_header(header: dict[str, Any], commands: list[dict[str, Any]]) -> str | None:
@@ -46,6 +50,9 @@ def _check_header(header: dict[str, Any], commands: list[dict[str, Any]]) -> str
     for field, want in (("character", "character"), ("ascension", "ascension"), ("seed", "label")):
         if start.get(field) != header.get(want):
             return f"start_run {field} differs from the header"
+    # A standard run names no mode in either (chain.OPTIONAL_IDENTITY_FIELDS).
+    if start.get("game_mode", STANDARD) != header.get("game_mode", STANDARD):
+        return "start_run game_mode differs from the header"
     return None
 
 
@@ -89,6 +96,15 @@ def _check_outcome(
         if reason in ("decision_deadline", "run_deadline"):
             # Not replayable: the agent's last receipt is the check.
             return None if _mid_game(last) else "a deadline loss that did not end mid-game"
+        if reason == "stalemate":
+            cap = (header.get("limits") or {}).get("max_rounds")
+            if cap is None:
+                return "a stalemate without a round cap"
+            if not past_round_cap(last, int(cap)):
+                return f"the last reply is not a turn past round {cap}"
+            if any(past_round_cap(r, int(cap)) for r in replies[:-1]):
+                return "the game went on past the round cap"
+            return None
         if reason == "invalid_actions":
             limit = int((header.get("limits") or {}).get("max_invalid", 0))
             streak = 0
@@ -138,6 +154,9 @@ def _against_commitment(header: dict[str, Any], commitment: dict[str, Any]) -> s
     for field in ("game_version", "engine_hash"):
         if header.get(field) != commitment.get(field):
             return f"{field} is not the committed one"
+    # A season committed before the view contract had a version names none.
+    if "view_version" in commitment and header.get("view_version") != commitment["view_version"]:
+        return "view_version is not the committed one"
 
     def norm(limits: dict[str, Any]) -> dict[str, float]:
         return {k: float(v) for k, v in limits.items()}
@@ -185,6 +204,7 @@ async def verify(
         "episode_no": int(header.get("episode_no", -1)),
         "character": header.get("character"),
         "ascension": header.get("ascension"),
+        "game_mode": header.get("game_mode", STANDARD),
         "commands": len(commands),
     }
     if len(ends) != 1 or rows[-1] is not ends[0]:
@@ -192,6 +212,8 @@ async def verify(
     end = ends[0]
     if (why := _check_header(header, commands)) is not None:
         return {**out, "ok": False, "why": why}
+    if header.get("protocol") not in KNOWN_PROTOCOLS:
+        return {**out, "ok": False, "why": f"unknown protocol {header.get('protocol')!r}"}
     if season_id is not None and header.get("season_id") != season_id:
         return {**out, "ok": False, "why": "the transcript is not of this season"}
     if committed is not None and (why := _against_commitment(header, committed)) is not None:
@@ -223,10 +245,14 @@ async def verify(
                 cmd = dict(row["cmd"])
                 if i == 0:
                     cmd["rng_key"] = key
-                reply = await worker.send(cmd)
-                d = _digest(reply)
+                reply, raw = await worker.send_raw(cmd)
+                d = reply_digest(str(header.get("protocol")), reply, raw)
                 if d != row["reply_sha256"]:
-                    return {**out, "ok": False, "why": f"reply {i} differs", "cmd": row["cmd"]}
+                    why = f"reply {i} differs"
+                    theirs = commands[0].get("host_runtime")
+                    if theirs and worker.runtime and theirs != worker.runtime:
+                        why += f" (recorded on .NET {theirs}, replayed on {worker.runtime})"
+                    return {**out, "ok": False, "why": why, "cmd": row["cmd"]}
                 add_reply(chain, d)
                 replies.append(reply)
             if end.get("reason") == "worker_error_during_action":

@@ -102,9 +102,10 @@ print(json.dumps({
 
 
 @pytest.mark.slow
-@pytest.mark.parametrize("build", ["v0.113.0", "v0.114.0"])
+@pytest.mark.parametrize("build", ["v0.113.0", "v0.114.0", "v0.115.0"])
 def test_a_later_fool_run_carries_the_event(build: str) -> None:
-    """Random Fool runs on v0.113.0 and on v0.114.0 (the reworked Fool): every combat
+    """Random Fool runs on v0.113.0, on v0.114.0 (the reworked Fool) and on v0.115.0
+    (held melodies): every combat
     row has its arrows and the melody, an away arrow is impaled in an enemy, and the
     fill check ties the event to the rows."""
     env = {

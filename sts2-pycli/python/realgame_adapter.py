@@ -137,7 +137,7 @@ from __future__ import annotations
 import logging
 from typing import Any
 
-from sts2_client import LEGACY_GAME_VERSION, SUPPORTED_GAME_VERSIONS, normalize_game_version
+from sts2_client import LEGACY_GAME_VERSION, SUPPORTED_GAME_VERSIONS, live_game_build
 from sts2_hint.canonical_maps import ORB_TITLE_TO_ID, id_key
 
 logger = logging.getLogger(__name__)
@@ -165,22 +165,24 @@ def envelope_game_version(msg: dict[str, Any]) -> str:
     Read from the envelope's ``game_version`` (``SimStateExtractor.ApplyEnvelope``,
     PROTOCOL.md section 1). Absent, ``None`` or blank -- every mod build before
     the field -- means :data:`sts2_client.LEGACY_GAME_VERSION` (v0.107.1), so an
-    old mod gets exactly the engine it always got. A hotfix of a supported
-    build (``v0.113.1``) is that build (:func:`sts2_client.hotfix_base`).
+    old mod gets exactly the engine it always got. Any other build is the
+    newest supported build that is not above it
+    (:func:`sts2_client.live_game_build`): a hotfix (``v0.113.1``) its base
+    build, a game newer than every engine build the newest one.
 
     Raises:
-        UnsupportedGameVersionError: a build outside
-            :data:`sts2_client.SUPPORTED_GAME_VERSIONS`, or a non-string value.
+        UnsupportedGameVersionError: a build older than every one in
+            :data:`sts2_client.SUPPORTED_GAME_VERSIONS`, or a value that is
+            not a build.
     """
     raw = msg.get("game_version")
     if raw is None or (isinstance(raw, str) and not raw.strip()):
         return LEGACY_GAME_VERSION
     if not isinstance(raw, str):
         raise UnsupportedGameVersionError(raw)
-    try:
-        version = normalize_game_version(raw)
-    except ValueError:
-        raise UnsupportedGameVersionError(raw) from None
+    version = live_game_build(raw)
+    if version is None:
+        raise UnsupportedGameVersionError(raw)
     if raw.strip().lstrip("vV") != version.lstrip("v") and raw not in _HOTFIXES_LOGGED:
         _HOTFIXES_LOGGED.add(raw)
         logger.info("game build %s plays as %s; advising with the %s engine", raw, version, version)

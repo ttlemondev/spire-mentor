@@ -36,6 +36,11 @@ pub(crate) fn v0114(state: &CombatState) -> bool {
     state.game_version >= sts2_core::GameVersion::V0_114_0
 }
 
+/// Whether the fight is on game build v0.115.0 or later (GH #2197).
+pub(crate) fn v0115(state: &CombatState) -> bool {
+    state.game_version >= sts2_core::GameVersion::V0_115_0
+}
+
 /// [`var`] with the build's `(base, upgraded)` pair: `v0113` through
 /// v0.113.0, `v0114` from v0.114.0 on.
 pub(crate) fn var_by(state: &CombatState, v0113: (i32, i32), v0114: (i32, i32)) -> i32 {

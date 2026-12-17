@@ -26,6 +26,11 @@ IDENTITY_FIELDS = (
     "limits",
     "season_id",
 )
+#: Identity fields a header carries only when they are not their default, so
+#: the transcripts written before them keep their fingerprints: ``game_mode``
+#: is absent from a standard run's header, ``view_version`` from one written
+#: before the view contract had a version.
+OPTIONAL_IDENTITY_FIELDS = ("game_mode", "view_version")
 
 
 def digest(obj: Any) -> str:
@@ -36,6 +41,7 @@ def new_chain(header: dict[str, Any]) -> Any:
     """A chain seeded with the header's identity."""
     chain = hashlib.sha256()
     identity = {k: header.get(k) for k in IDENTITY_FIELDS}
+    identity.update({k: header[k] for k in OPTIONAL_IDENTITY_FIELDS if k in header})
     chain.update(("identity:" + digest(identity)).encode())
     return chain
 

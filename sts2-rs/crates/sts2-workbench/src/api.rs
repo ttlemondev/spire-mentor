@@ -268,12 +268,18 @@ pub struct Workbench {
     e2e: Option<crate::e2e::Net>,
     #[cfg(feature = "e2e")]
     e2e_error: Option<String>,
-    /// The Fool's student (`e2e::E2E_FOOL_FILE`, v0.114.0) and why it is not
+    /// The Fool's student (`e2e::E2E_FOOL_FILE`, v0.115.0) and why it is not
     /// loaded.
     #[cfg(feature = "e2e")]
     e2e_fool: Option<crate::e2e::Net>,
     #[cfg(feature = "e2e")]
     e2e_fool_error: Option<String>,
+    /// Ironclad's Dread student (`e2e::E2E_DREAD_FILE`, v0.114.0) and why it
+    /// is not loaded.
+    #[cfg(feature = "e2e")]
+    e2e_dread: Option<crate::e2e::Net>,
+    #[cfg(feature = "e2e")]
+    e2e_dread_error: Option<String>,
     /// The host's advisor preference (`POST /api/advisor`), applied to every
     /// run installed after it — start, save-load, import, resume — that the
     /// advisor can read; `None` until the host says (a resumed run keeps the
@@ -307,6 +313,10 @@ impl Workbench {
             e2e_fool: None,
             #[cfg(feature = "e2e")]
             e2e_fool_error: None,
+            #[cfg(feature = "e2e")]
+            e2e_dread: None,
+            #[cfg(feature = "e2e")]
+            e2e_dread_error: None,
             advisor_pref: None,
             sweeps: crate::simlab_sweep::SweepRegistry::default(),
         }
@@ -559,9 +569,23 @@ impl Workbench {
         }
     }
 
+    /// Ironclad's Dread e2e weights filename (`""` without the e2e feature).
+    #[must_use]
+    pub fn e2e_dread_file() -> &'static str {
+        #[cfg(feature = "e2e")]
+        {
+            crate::e2e::E2E_DREAD_FILE
+        }
+        #[cfg(not(feature = "e2e"))]
+        {
+            ""
+        }
+    }
+
     /// Load an e2e student from the `.e2ew` bytes and attach it to the live
-    /// run: a v0.114.0 net is the Fool's ([`Self::e2e_fool_file`]), a v0.111.0
-    /// one the all-character student. 400 with the loader's error when the
+    /// run: a net stamped `game_mode: "dread"` is Ironclad's Dread one
+    /// ([`Self::e2e_dread_file`]), a v0.115.0 one the Fool's
+    /// ([`Self::e2e_fool_file`]), a v0.111.0 one the all-character student. 400 with the loader's error when the
     /// bytes are not a weights file of either build.
     pub fn load_e2e(&mut self, bytes: &[u8]) -> Result<Value, ApiError> {
         #[cfg(feature = "e2e")]
@@ -573,7 +597,10 @@ impl Workbench {
                 "game_version": net.header().game_version,
             });
             let file = crate::e2e::file_of(&net);
-            if file == crate::e2e::E2E_FOOL_FILE {
+            if file == crate::e2e::E2E_DREAD_FILE {
+                self.e2e_dread = Some(net);
+                self.e2e_dread_error = None;
+            } else if file == crate::e2e::E2E_FOOL_FILE {
                 self.e2e_fool = Some(net);
                 self.e2e_fool_error = None;
             } else {
@@ -613,6 +640,30 @@ impl Workbench {
         let _ = reason;
     }
 
+    /// [`Self::set_e2e_error`] for Ironclad's Dread student.
+    pub fn set_e2e_dread_error(&mut self, reason: &str) {
+        #[cfg(feature = "e2e")]
+        {
+            self.e2e_dread_error = Some(reason.to_string());
+            self.attach_ppo();
+        }
+        #[cfg(not(feature = "e2e"))]
+        let _ = reason;
+    }
+
+    /// Whether Ironclad's Dread student is loaded.
+    #[must_use]
+    pub fn has_e2e_dread(&self) -> bool {
+        #[cfg(feature = "e2e")]
+        {
+            self.e2e_dread.is_some()
+        }
+        #[cfg(not(feature = "e2e"))]
+        {
+            false
+        }
+    }
+
     /// Whether the e2e all-character student is loaded.
     #[must_use]
     pub fn has_e2e(&self) -> bool {
@@ -639,12 +690,25 @@ impl Workbench {
         }
     }
 
-    /// The student that plays `character` (by name; the Fool's for "Fool")
-    /// and why it is not loaded.
+    /// The student that plays `character` (by name) in a `mode` run (the
+    /// Fool's for "Fool", the Dread one for Ironclad in Dread) and why it is
+    /// not loaded.
     #[cfg(feature = "e2e")]
-    fn e2e_for(&self, character: &str) -> (Option<crate::e2e::Net>, Option<String>) {
-        let fool = crate::e2e::character(character).is_ok_and(crate::e2e::is_fool);
-        if fool {
+    fn e2e_for(
+        &self,
+        character: &str,
+        mode: GameMode,
+    ) -> (Option<crate::e2e::Net>, Option<String>) {
+        let who = crate::e2e::character(character).ok();
+        let fool = who.is_some_and(crate::e2e::is_fool);
+        if who.is_some_and(|c| crate::e2e::is_dread_student(c, mode)) {
+            let why = self.e2e_dread_error.clone().or_else(|| {
+                self.e2e_dread
+                    .is_none()
+                    .then(|| format!("{} not fetched yet", crate::e2e::E2E_DREAD_FILE))
+            });
+            (self.e2e_dread.clone(), why)
+        } else if fool {
             let why = self.e2e_fool_error.clone().or_else(|| {
                 self.e2e_fool
                     .is_none()
@@ -692,7 +756,10 @@ impl Workbench {
                     .unwrap_or(crate::e2e::DEFAULT_CHARACTER),
             )
             .map_err(|e| ApiError::new(400, e))?;
-            let (net, why) = self.e2e_for(sts2_wire::emit::names::character_str(who));
+            let (net, why) = self.e2e_for(
+                sts2_wire::emit::names::character_str(who),
+                GameMode::Standard,
+            );
             let net = net.ok_or_else(|| {
                 ApiError::new(
                     crate::e2e::NO_NET_STATUS,
@@ -863,7 +930,10 @@ impl Workbench {
     /// Point the live session at its character's net (or error).
     fn attach_ppo(&mut self) {
         #[cfg(feature = "e2e")]
-        let student = self.live.as_ref().map(|s| self.e2e_for(&s.character));
+        let student = self
+            .live
+            .as_ref()
+            .map(|s| self.e2e_for(&s.character, s.game_mode));
         let Some(sess) = self.live.as_mut() else {
             return;
         };
@@ -962,7 +1032,7 @@ impl Workbench {
         sess.set_perf_clock(self.config.perf_ms);
         #[cfg(feature = "e2e")]
         {
-            let (net, why) = self.e2e_for(character);
+            let (net, why) = self.e2e_for(character, GameMode::Standard);
             sess.set_e2e(net, why);
         }
         sess
@@ -1737,12 +1807,23 @@ impl Workbench {
         // rolled, potion swap on; ascension default 10) driven by the `e2e`
         // brain, for the character asked (any the student plays; GH #1197).
         // The build is forced; `start_e2e_seed` refuses another character.
-        refuse_special_mode(body, "a run-mode run")?;
+        // A special mode needs a student of its own: Ironclad's Dread net
+        // plays `e2e: true` with `game_mode: "dread"` (v0.114.0, A10).
         let e2e = body.get("e2e").and_then(Value::as_bool).unwrap_or(false);
         if e2e && !cfg!(feature = "e2e") {
             return Err(ApiError::new(400, "this build has no e2e feature"));
         }
         let character = s("character", "Ironclad");
+        let mode = body_game_mode(body)?;
+        #[cfg(feature = "e2e")]
+        if e2e && !mode.is_default() {
+            let who = crate::e2e::character(&character).map_err(|e| ApiError::new(400, e))?;
+            crate::e2e::check_mode(who, mode).map_err(|e| ApiError::new(400, e))?;
+        } else {
+            refuse_special_mode(body, "a run-mode run")?;
+        }
+        #[cfg(not(feature = "e2e"))]
+        refuse_special_mode(body, "a run-mode run")?;
         let seed = s("seed", "run_1");
         let default_asc = if e2e { 10 } else { 0 };
         let ascension = body
@@ -1751,18 +1832,30 @@ impl Workbench {
             .unwrap_or(default_asc);
         let ascension = u8::try_from(ascension)
             .map_err(|_| ApiError::new(400, format!("ascension {ascension} out of range")))?;
+        // A Dread run is always ascension 10 (`GameMode::forced_ascension`).
+        let ascension = mode.forced_ascension().unwrap_or(ascension);
         let sims = u("sims", 1000)?;
         let boss_sims = u("boss_sims", 4000)?;
         let threads = u("threads", 1)?;
         let version = if e2e {
-            // The student's own build: v0.114.0 for the Fool's net.
-            crate::e2e::character(&character).map_or(GameVersion::V0_111_0, crate::e2e::build_for)
+            // The student's own build: v0.115.0 for the Fool's net, v0.114.0
+            // for Ironclad's Dread one.
+            crate::e2e::character(&character).map_or(GameVersion::V0_111_0, |who| {
+                crate::e2e::build_for_run(who, mode)
+            })
         } else {
             body_game_version(body)?
         };
         let seed_int = crate::runmode::hash_seed(&seed);
         let mut sess = self.new_session(&character, version);
         sess.set_e2e_setup(e2e);
+        #[cfg(feature = "e2e")]
+        if !mode.is_default() {
+            // The mode's own student, before the first decision asks for it.
+            sess.game_mode = mode;
+            let (net, why) = self.e2e_for(&character, mode);
+            sess.set_e2e(net, why);
+        }
         let state = match sess.start_run_mode(
             &character,
             seed_int,

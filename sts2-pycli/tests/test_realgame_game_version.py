@@ -93,15 +93,16 @@ class TestEnvelopeGameVersion:
             ("0.113.7", "v0.113.0"),
             ("v0.111.2", "v0.111.0"),
             ("v0.114.2", "v0.114.0"),
+            ("v0.115.2", "v0.115.0"),
+            ("v0.116.0", "v0.115.0"),  # an unported line
+            ("v0.112.0", "v0.111.0"),
         ],
     )
     def test_a_hotfix_plays_on_its_base_build(self, raw: str, want: str) -> None:
         # v0.113.1 (2026-11-14) was refused outright until hotfixes mapped.
         assert envelope_game_version({"game_version": raw}) == want
 
-    @pytest.mark.parametrize(
-        "raw", ["v0.112.0", "v0.115.0", "v0.103.2", "v0.107.0", "v0.111.0-beta", "banana"]
-    )
+    @pytest.mark.parametrize("raw", ["v0.103.2", "v0.107.0", "v0.111.0-beta", "banana"])
     def test_an_unknown_build_is_refused_by_name(self, raw: str) -> None:
         with pytest.raises(UnsupportedGameVersionError) as info:
             envelope_game_version({"game_version": raw})
@@ -155,7 +156,7 @@ class TestAdapterCarriesTheBuild:
 
     def test_an_unknown_build_never_reaches_the_engine(self) -> None:
         with pytest.raises(UnsupportedGameVersionError):
-            to_headless_combat_play(_board(game_version="v0.200.0"))
+            to_headless_combat_play(_board(game_version="v0.99.0"))
 
     def test_translate_refuses_an_unknown_build_from_any_producer(self) -> None:
         headless = to_headless_combat_play(_board())
@@ -263,7 +264,7 @@ class TestAdvisorRouting:
             args,
             log,
             wlog,
-            _request(game_version="v0.112.0"),
+            _request(game_version="v0.99.0"),
             None,
             session={},
             mirror=_Mirror(),
@@ -273,9 +274,9 @@ class TestAdvisorRouting:
         assert reply["action"] == "advice"
         assert reply["request_id"] == "a1" and reply["state_id"] == 7
         advice = reply["advice"]
-        assert "v0.112.0" in advice["note"]
+        assert "v0.99.0" in advice["note"]
         assert "supported" in advice["note"]
-        assert advice["unsupported_game_version"] == "v0.112.0"
+        assert advice["unsupported_game_version"] == "v0.99.0"
         assert "best" not in advice and "options" not in advice
 
     @pytest.mark.parametrize("envelope", [{}, {"game_version": "v0.107.1"}])

@@ -12,10 +12,15 @@
 //! does not compile until it is carried here.
 
 use smallvec::SmallVec;
-use sts2_core::fool::{ArrowSlot, ArrowStatus, FoolState, MelodyTurn};
+use sts2_core::fool::{ArrowSlot, ArrowStatus, FoolState, MelodyStretch, MelodyTurn};
 use sts2_core::{CardUid, CombatState};
 
 const FORMAT: i64 = 1;
+/// [`FORMAT`] plus the v0.115.0 tail (held melodies, the stretches a
+/// `LoseAll` closed, the paid completions, the Show Off latch). Written
+/// only when one of those is set, so a board of an earlier build keeps its
+/// format-1 words.
+const FORMAT_V0115: i64 = 2;
 const NONE: i64 = -1;
 /// Pile names in locator order; the card ref is `pile * PILE_STRIDE + index`.
 const PILES: [&str; 5] = ["hand", "draw", "discard", "exhaust", "play"];
@@ -68,6 +73,8 @@ pub fn encode(state: &CombatState, f: &FoolState) -> Vec<i64> {
         last_finished_seq,
         lullaby_round,
         attacked_card,
+        show_off_source,
+        show_off_command,
     } = f;
     let MelodyTurn {
         stamp,
@@ -75,8 +82,19 @@ pub fn encode(state: &CombatState, f: &FoolState) -> Vec<i64> {
         melody_cards_finished,
         started,
         first_started_seq,
+        stretch,
+        lost,
+        lullaby_paid,
+        baton_paid,
     } = melody;
-    let mut w = vec![FORMAT, arrows.len() as i64];
+    let tail = *stretch != MelodyStretch::default()
+        || !lost.is_empty()
+        || *lullaby_paid != 0
+        || *baton_paid != 0
+        || show_off_source.is_some()
+        || *show_off_command != 0;
+    let format = if tail { FORMAT_V0115 } else { FORMAT };
+    let mut w = vec![format, arrows.len() as i64];
     for a in arrows {
         let status = match a.status {
             ArrowStatus::Retrieved => 0,
@@ -127,6 +145,21 @@ pub fn encode(state: &CombatState, f: &FoolState) -> Vec<i64> {
     w.push(i64::from(*last_finished_seq));
     w.extend(opt(lullaby_round.map(i64::from)));
     w.push(attacked_card.map_or(NONE, |c| card_ref(state, c)));
+    if tail {
+        w.push(lost.len() as i64 + 1);
+        for st in lost.iter().chain(core::iter::once(stretch)) {
+            let MelodyStretch {
+                first_seq,
+                complete_seq,
+                end_seq,
+            } = st;
+            w.extend(first_seq.iter().map(|x| i64::from(*x)));
+            w.extend([i64::from(*complete_seq), i64::from(*end_seq)]);
+        }
+        w.extend([i64::from(*lullaby_paid), i64::from(*baton_paid)]);
+        w.push(show_off_source.map_or(NONE, |c| card_ref(state, c)));
+        w.push(i64::from(*show_off_command));
+    }
     w
 }
 
@@ -184,7 +217,7 @@ pub struct ArrowView {
 #[must_use]
 pub fn arrow_view(words: &[i64]) -> Option<ArrowView> {
     let mut r = Reader { words, at: 0 };
-    if r.next().ok()? != FORMAT {
+    if !matches!(r.next().ok()?, FORMAT | FORMAT_V0115) {
         return None;
     }
     let mut v = ArrowView::default();
@@ -210,8 +243,11 @@ pub fn arrow_view(words: &[i64]) -> Option<ArrowView> {
 /// A wrong format tag, a truncated or over-long list, or an out-of-range word.
 pub fn decode(state: &CombatState, words: &[i64]) -> Result<FoolState, String> {
     let mut r = Reader { words, at: 0 };
-    if r.next()? != FORMAT {
-        return Err(format!("unknown format (expected {FORMAT})"));
+    let format = r.next()?;
+    if !matches!(format, FORMAT | FORMAT_V0115) {
+        return Err(format!(
+            "unknown format (expected {FORMAT} or {FORMAT_V0115})"
+        ));
     }
     let mut f = FoolState::default();
     for _ in 0..r.int::<usize>()? {
@@ -274,6 +310,26 @@ pub fn decode(state: &CombatState, words: &[i64]) -> Result<FoolState, String> {
     f.last_finished_seq = r.int()?;
     f.lullaby_round = r.opt()?;
     f.attacked_card = card_of(state, r.next()?);
+    if format == FORMAT_V0115 {
+        let n = r.int::<usize>()?;
+        for i in 0..n {
+            let mut st = MelodyStretch::default();
+            for x in &mut st.first_seq {
+                *x = r.int()?;
+            }
+            st.complete_seq = r.int()?;
+            st.end_seq = r.int()?;
+            if i + 1 == n {
+                f.melody.stretch = st;
+            } else {
+                f.melody.lost.push(st);
+            }
+        }
+        f.melody.lullaby_paid = r.int()?;
+        f.melody.baton_paid = r.int()?;
+        f.show_off_source = card_of(state, r.next()?);
+        f.show_off_command = r.int()?;
+    }
     if r.at != words.len() {
         return Err(format!("{} trailing words", words.len() - r.at));
     }

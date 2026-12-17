@@ -209,7 +209,7 @@ impl PyE2eTrainEnv {
     /// tokens and `rare` the combat teacher's map
     /// (`tokens.encode(d, rare=rare, priv=priv_)`). `caps` overrides
     /// `EnvConfig`'s caps (`{"run_steps", "fight_turns", "fight_decisions",
-    /// "run_decisions"}`, each optional); `game_version` is the build every
+    /// "turn_decisions", "run_decisions"}`, each optional); `game_version` is the build every
     /// fight must simulate (`factory.check_fight`); `f9_queue_max` bounds the
     /// F9 states held between two drains (the rest count `f9/dropped`);
     /// `detail` adds the row fields only a check reads (`members`,
@@ -243,6 +243,7 @@ impl PyE2eTrainEnv {
                 "run_steps" => c.run_steps = u64::try_from(v).map_err(|_| bad())?,
                 "fight_turns" => c.fight_turns = v,
                 "fight_decisions" => c.fight_decisions = usize::try_from(v).map_err(|_| bad())?,
+                "turn_decisions" => c.turn_decisions = usize::try_from(v).map_err(|_| bad())?,
                 "run_decisions" => c.run_decisions = usize::try_from(v).map_err(|_| bad())?,
                 _ => {
                     return Err(PyValueError::new_err(format!(

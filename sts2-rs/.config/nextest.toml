@@ -21,7 +21,9 @@ fail-fast = false
 # the gate. In `just gate` nextest shares the box with pytest -n auto (and with
 # whatever else runs there), so a 21 s test can take 4 min: a 240 s cap timed
 # out 14 tests in one gate on the 32-core dev box (2026-11-27). 600 s matches
-# pytest's `timeout`; a real hang still fails, just later.
+# pytest's `timeout`; a real hang still fails, just later. Since GH #2194 the
+# gate gives nextest 3/8 of the cores when the Python lane runs beside it
+# (`NEXTEST_TEST_THREADS`, scripts/gate.sh).
 slow-timeout = { period = "60s", terminate-after = 10 }
 # Skip `slow_`-prefixed tests in day-to-day runs.
 default-filter = "not test(/(?:^|::)slow_/)"

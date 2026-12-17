@@ -88,12 +88,15 @@ fn crystal_sphere_generate_options(state: &RunState, spec: &EventSpec) -> Vec<Ev
 fn crystal_sphere_pay(state: &mut RunState) -> EventOutcome {
     let (mut rng, cost) = crystal_sphere_rng_and_cost(state);
     state.gold = state.gold.saturating_sub(cost).max(0);
-    super::crystal_sphere::play_headless_and_offer(
+    let parked = super::crystal_sphere::play_headless_and_offer(
         state,
         &mut rng,
         CRYSTAL_SPHERE_UNCOVER_DIVINATIONS,
     );
-    EventOutcome::finished(format!("Paid {cost} gold and gazed into the sphere."))
+    sphere_outcome(
+        parked,
+        format!("Paid {cost} gold and gazed into the sphere."),
+    )
 }
 
 /// `PaymentPlan` (`CrystalSphere.cs:74-80`): `AddCurseToDeck<Debt>`, then a
@@ -102,12 +105,29 @@ fn crystal_sphere_debt(state: &mut RunState) -> EventOutcome {
     use sts2_core::cards::CardId;
     let (mut rng, _cost) = crystal_sphere_rng_and_cost(state);
     super::crystal_sphere::add_curse_to_deck(state, CardId::Debt);
-    super::crystal_sphere::play_headless_and_offer(
+    let parked = super::crystal_sphere::play_headless_and_offer(
         state,
         &mut rng,
         CRYSTAL_SPHERE_PAYMENT_PLAN_DIVINATIONS,
     );
-    EventOutcome::finished("Took the Payment Plan and gazed into the sphere.")
+    sphere_outcome(
+        parked,
+        "Took the Payment Plan and gazed into the sphere.".to_string(),
+    )
+}
+
+/// A sphere option's outcome: finished, unless the divination is parked for
+/// the player's clicks (GH #2135); the last click closes the event.
+fn sphere_outcome(parked: bool, description: String) -> EventOutcome {
+    if parked {
+        EventOutcome {
+            finished: false,
+            description,
+            effects: Vec::new(),
+        }
+    } else {
+        EventOutcome::finished(description)
+    }
 }
 
 /// The part of a CrystalSphere option the player can see before taking it:

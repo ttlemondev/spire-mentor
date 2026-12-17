@@ -378,6 +378,108 @@ impl PyRunManager {
         self.inner.run_state.offer_lethal_event_options = on;
     }
 
+    /// Whether an agent-mode run still offers Trial's Double Down, as the
+    /// Spire Bench referee does (`RunState::offer_abandon_run_options`, GH
+    /// #2138). Off by default; a Rust referee turns it on.
+    #[getter]
+    fn offer_abandon_run_options(&self) -> bool {
+        self.inner.run_state.offer_abandon_run_options
+    }
+
+    #[setter]
+    fn set_offer_abandon_run_options(&mut self, on: bool) {
+        self.inner.run_state.offer_abandon_run_options = on;
+    }
+
+    /// Whether a skipped card reward stays on the reward screen, as in the
+    /// game (`RunState::card_reward_skip_returns`, GH #2139). Off by
+    /// default; a Rust referee turns it on.
+    #[getter]
+    fn card_reward_skip_returns(&self) -> bool {
+        self.inner.run_state.card_reward_skip_returns
+    }
+
+    #[setter]
+    fn set_card_reward_skip_returns(&mut self, on: bool) {
+        self.inner.run_state.card_reward_skip_returns = on;
+    }
+
+    /// Whether Smith opens its screen for a single upgradable card, as the
+    /// game does (`RunState::smith_single_card_screen`, GH #2148). Off by
+    /// default; a Rust referee turns it on.
+    #[getter]
+    fn smith_single_card_screen(&self) -> bool {
+        self.inner.run_state.smith_single_card_screen
+    }
+
+    #[setter]
+    fn set_smith_single_card_screen(&mut self, on: bool) {
+        self.inner.run_state.smith_single_card_screen = on;
+    }
+
+    /// Whether the final boss's kill plays The Architect's dialogue before
+    /// the run is won (`RunState::architect_epilogue`, GH #2140). Off by
+    /// default; a Rust referee turns it on.
+    #[getter]
+    fn architect_epilogue(&self) -> bool {
+        self.inner.run_state.architect_epilogue
+    }
+
+    #[setter]
+    fn set_architect_epilogue(&mut self, on: bool) {
+        self.inner.run_state.architect_epilogue = on;
+    }
+
+    /// Whether the Crystal Sphere is the player's to play a cell at a time
+    /// (`RunState::crystal_sphere_screen`, GH #2135). Off by default; a Rust
+    /// referee turns it on.
+    #[getter]
+    fn crystal_sphere_screen(&self) -> bool {
+        self.inner.run_state.crystal_sphere_screen
+    }
+
+    #[setter]
+    fn set_crystal_sphere_screen(&mut self, on: bool) {
+        self.inner.run_state.crystal_sphere_screen = on;
+    }
+
+    /// The pending Crystal Sphere divination as the screen shows it (C#
+    /// `RunSimulator.CrystalSphereState`'s fields), or `None`:
+    /// `{divinations_left, divinations_total, grid: {width, height}, cells:
+    /// [{x, y, hidden, item?: {kind, part_x, part_y, width, height}}]}`.
+    fn crystal_sphere_view<'py>(&self, py: Python<'py>) -> PyResult<Option<Bound<'py, PyDict>>> {
+        use sts2_content::events::crystal_sphere::{pending_screen, GRID_SIZE};
+        let Some(screen) = pending_screen(&self.inner.run_state) else {
+            return Ok(None);
+        };
+        let d = PyDict::new(py);
+        d.set_item("divinations_left", screen.divinations_left)?;
+        d.set_item("divinations_total", screen.divinations_total)?;
+        let grid = PyDict::new(py);
+        grid.set_item("width", GRID_SIZE)?;
+        grid.set_item("height", GRID_SIZE)?;
+        d.set_item("grid", grid)?;
+        let cells = PyList::empty(py);
+        for (x, y, hidden, piece) in screen.cells {
+            let c = PyDict::new(py);
+            c.set_item("x", x)?;
+            c.set_item("y", y)?;
+            c.set_item("hidden", hidden)?;
+            if let Some(p) = piece {
+                let item = PyDict::new(py);
+                item.set_item("kind", p.kind)?;
+                item.set_item("part_x", p.part.0)?;
+                item.set_item("part_y", p.part.1)?;
+                item.set_item("width", p.size.0)?;
+                item.set_item("height", p.size.1)?;
+                c.set_item("item", item)?;
+            }
+            cells.append(c)?;
+        }
+        d.set_item("cells", cells)?;
+        Ok(Some(d))
+    }
+
     /// The `event_choice` indices agent mode would withhold on a run that
     /// offers them anyway (`offer_lethal_event_options`): a policy acting on
     /// such a run drops these. Empty on every other run.
@@ -2363,6 +2465,7 @@ impl PyRunManager {
     fn reseed_run(&mut self, seed: i32) {
         self.inner.run_state.rng =
             sts2_core::RunRngSet::new_for(self.inner.game_version, u64::from(seed as u32));
+        sts2_content::events::dispatch::refresh_entry_option_values(&mut self.inner.run_state);
     }
 
     fn __repr__(&self) -> String {

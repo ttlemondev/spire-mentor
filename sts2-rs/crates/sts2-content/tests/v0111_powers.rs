@@ -718,6 +718,40 @@ fn feral_over_budget_attack_does_not_spend_the_tally() {
     assert_eq!(state.player.hand.first(), Some(&next), "the second slot");
 }
 
+/// `FeralPower.AfterApplied` seeds its tally from the combat history: every
+/// `CardPlayStartedEntry` of a 0-energy Attack this turn, and C# records one
+/// per play iteration (CardModel.cs `OnPlayWrapper`), so an Echo Form replay
+/// counts too. A 0-cost Attack echoed before a Feral(2) lands (a Glam Feral
+/// plays twice) leaves no slot for the next one (parity Defect v0.114.0 whole
+/// run 3450, act3 combat@1028: an Echo-Formed Beam Cell, then Feral+Glam,
+/// then a 0-cost Adaptive Strike that Rust returned to the hand).
+#[test]
+fn feral_tally_counts_an_echoed_zero_cost_attack_once_per_play() {
+    let (mut state, _) = fresh(GameVersion::V0_114_0);
+    state.player.energy = 10;
+    let p = player_uid(&state);
+    give(&mut state, p, PowerKind::EchoForm, 1);
+    let _echoed = add_zero_cost_to_hand(&mut state, CardId::StrikeIronclad);
+    let _ = sts2_core::combat_loop::play_card(&mut state, 0, Some(0));
+    give(&mut state, p, PowerKind::Feral, 2);
+    let next = add_zero_cost_to_hand(&mut state, CardId::StrikeIronclad);
+    let i = u8::try_from(
+        state
+            .player
+            .hand
+            .iter()
+            .position(|u| *u == next)
+            .expect("in hand"),
+    )
+    .expect("hand index");
+    let _ = sts2_core::combat_loop::play_card(&mut state, i, Some(0));
+    assert!(
+        state.player.discard.contains(&next),
+        "both slots spent by the echoed Strike: discard"
+    );
+    assert!(!state.player.hand.contains(&next), "not returned");
+}
+
 // ── SurprisePower: creature creation order ────────────────────────────────
 
 fn merc_dies(version: GameVersion) -> CombatState {

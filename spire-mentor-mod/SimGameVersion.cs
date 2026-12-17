@@ -10,10 +10,11 @@
 // One DLL runs on every build in Supported: the sts2 members that changed
 // signature between them are reached through SimGameApi, and
 // tests/compile/build_mod.sh checks the DLL binds against each build's
-// sts2.dll. A hotfix of a listed build (v0.113.1 of v0.113.0), or a line
-// GameVersionFormat.PlaysAs maps, counts as that
-// build (GameVersionFormat.EngineBuild); any other build outside the list is
-// logged loudly at startup. Either way the wire carries the running build.
+// sts2.dll. A game build outside the list plays on the newest listed build
+// that is not above it (GameVersionFormat.EngineBuild): a hotfix on its base
+// build (v0.113.1 on v0.113.0), a new beta on the newest build. The mod never
+// refuses a newer game; a member a new build moved fails where it is used
+// and is logged there. Either way the wire carries the running build.
 
 using System;
 using MegaCrit.Sts2.Core.Debug;
@@ -63,15 +64,18 @@ internal static class SimGameVersion
         string? engine = GameVersionFormat.EngineBuild(running, Supported);
         if (engine != null && engine != running)
         {
-            // A hotfix (v0.113.1 on v0.113.0) or a PlaysAs line: reported as it is, and the advisor plays it on that
+            // A hotfix (v0.113.1 on v0.113.0) or a build newer than the mod
+            // knows: reported as it is, and the advisor plays it on that
             // build's engine.
-            Logger.Log($"[SimGameVersion] game {running} plays as {engine}; treating it as {engine}.");
+            Logger.Log(
+                $"[SimGameVersion] game {running} is not a build this Spire Mentor was checked against; " +
+                $"it plays as {engine}. Advice is approximate where the update changed the rules.");
         }
         else if (engine == null)
         {
             Logger.Log(
-                $"[SimGameVersion] WARNING: game {running} is not one this Spire Mentor supports " +
-                $"({string.Join(", ", Supported)}). Parts of the mod may fail on it.");
+                $"[SimGameVersion] WARNING: game {running} is older than every build this Spire Mentor " +
+                $"supports ({string.Join(", ", Supported)}). Parts of the mod may fail on it.");
         }
         return running;
     }

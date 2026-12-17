@@ -239,3 +239,32 @@ fn parity_mode_entropy_transforms_before_furnace() {
     let (state, blade) = turn_start(GameVersion::V0_111_0, 5, false);
     assert_transform_then_fresh_blade(&state, blade, 7);
 }
+
+/// GH #2146: `FromHand` lists the hand after the pause returns
+/// (`CardSelectCmd.cs:833-839`), so a card the side walk puts in hand is on
+/// Entropy's screen. With no blade held, Furnace forges a fresh one into the
+/// hand during `AfterSideTurnStart` (as Crossbow adds its Attack); the
+/// screen offers it last, as the game does.
+#[test]
+fn entropy_offers_the_card_the_side_walk_adds() {
+    for version in [GameVersion::V0_111_0, GameVersion::V0_113_0] {
+        let mut state = fresh(version);
+        state.interactive_turn_start_picks = true;
+        for _ in 0..5 {
+            let uid = new_card(&mut state, CardId::StrikeRegent);
+            state.player.draw.push(uid);
+        }
+        add_player_power(&mut state, 40, PowerKind::Furnace, 10);
+        add_player_power(&mut state, 41, PowerKind::Entropy, 1);
+        state.phase = CombatPhase::PlayerTurnStart;
+        state.round = 2;
+        let _ = sts2_core::combat_loop::start_player_turn(&mut state);
+        let pc = state.pending_choice.as_ref().expect("Entropy asks");
+        let offered: Vec<_> = pc.options.iter().map(|o| o.card_uid.unwrap()).collect();
+        assert_eq!(offered, state.player.hand.to_vec(), "{version:?}");
+        let blade = blades(&state);
+        assert_eq!(blade.len(), 1, "{version:?}: Furnace forged a blade");
+        assert_eq!(offered.last(), Some(&blade[0]), "{version:?}");
+        assert_eq!((pc.min_select, pc.max_select), (1, 1));
+    }
+}

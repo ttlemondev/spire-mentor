@@ -50,7 +50,10 @@ pub enum GameVersion {
     /// `>= V0_114_0` (GH #1924: the Fool rework and a few shared rules).
     #[serde(rename = "v0.114.0")]
     V0_114_0,
-    /// Steam public-beta, commit 5b7e59a8. Same seeds and card pools as v0.114.0.
+    /// v0.115.0 — the Steam `public-beta` build of 2026-12-10 (commit
+    /// `5b7e59a8`). Same seeding as v0.111.0; content differences branch on
+    /// `>= V0_115_0` (GH #2197: the Fool's melodies and cards, and a few
+    /// shared rules).
     #[serde(rename = "v0.115.0")]
     V0_115_0,
 }
@@ -64,6 +67,40 @@ impl GameVersion {
         GameVersion::V0_114_0,
         GameVersion::V0_115_0,
     ];
+
+    /// The build the advisor plays a running game on: the newest supported
+    /// build that is not above `raw` (spelled as [`FromStr`] accepts).
+    ///
+    /// The game's own build, a hotfix's base build, and for a game the
+    /// engine has not ported (a new Steam beta) the newest build below it.
+    /// The advice is approximate there wherever the update changed the
+    /// rules, which beats the refusal every player got each time Steam
+    /// shipped a beta (v0.114.0 on 2026-11-25, v0.115.0 on 2026-12-10).
+    /// Only the mod's requests are read this way; everything else parses
+    /// strictly. Python twin: `sts2_client.live_game_build`; mod twin:
+    /// `GameVersionFormat.EngineBuild`.
+    ///
+    /// # Errors
+    ///
+    /// `raw` is not three numbers, or is older than every supported build.
+    pub fn for_live_game(raw: &str) -> Result<Self, ParseGameVersionError> {
+        let trimmed = raw.trim();
+        let bare = trimmed
+            .strip_prefix('v')
+            .or_else(|| trimmed.strip_prefix('V'))
+            .unwrap_or(trimmed);
+        let err = || ParseGameVersionError(raw.to_string());
+        let wanted = parse_triple(bare).ok_or_else(err)?;
+        GameVersion::ALL
+            .into_iter()
+            .filter_map(|v| {
+                let triple = parse_triple(&v.as_str()[1..])?;
+                (triple <= wanted).then_some((triple, v))
+            })
+            .max_by_key(|&(triple, _)| triple)
+            .map(|(_, v)| v)
+            .ok_or_else(err)
+    }
 
     /// The canonical `vX.Y.Z` spelling (what [`fmt::Display`] prints).
     #[must_use]
@@ -241,14 +278,6 @@ impl fmt::Display for GameVersion {
     }
 }
 
-/// Game lines the engine has no build of yet, each with the build it plays
-/// on: `(major, minor)` → the engine build. Every patch of the line maps.
-///
-/// Empty while every released line has a build. A new beta goes here until
-/// it is ported (v0.114.x played as `V0_113_0` this way until GH #1924).
-/// Python twin: `sts2_client.PLAYS_AS`; mod twin: `GameVersionFormat.PlaysAs`.
-pub const PLAYS_AS: [((u32, u32), GameVersion); 0] = [];
-
 /// Error from parsing an unknown game-version string.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 #[error("unknown game version {0:?} (expected one of: v0.107.1, v0.111.0, v0.113.0, v0.114.0, v0.115.0)")]
@@ -266,8 +295,10 @@ impl FromStr for GameVersion {
     /// bug-fix updates, and refusing them left the live advisor dead for
     /// every player the moment Steam patched the game. A new minor is a
     /// content update and fails, as does a build older than every supported
-    /// one of its line, unless [`PLAYS_AS`] names the build its line plays
-    /// on. Python twin: `sts2_client.hotfix_base`.
+    /// one of its line: a replay, a wire state or a lane must name a build
+    /// the engine really has. The live advisor reads the running game's
+    /// build with [`GameVersion::for_live_game`] instead, which never
+    /// refuses a newer game. Python twin: `sts2_client.hotfix_base`.
     fn from_str(s: &str) -> Result<Self, Self::Err> {
         let trimmed = s.trim();
         let bare = trimmed
@@ -276,12 +307,6 @@ impl FromStr for GameVersion {
             .unwrap_or(trimmed);
         let err = || ParseGameVersionError(s.to_string());
         let (major, minor, patch) = parse_triple(bare).ok_or_else(err)?;
-        if let Some(&(_, v)) = PLAYS_AS
-            .iter()
-            .find(|((ma, mi), _)| (*ma, *mi) == (major, minor))
-        {
-            return Ok(v);
-        }
         GameVersion::ALL
             .into_iter()
             .filter_map(|v| {
@@ -351,8 +376,7 @@ mod tests {
             "0.111",
             "latest",
             "v0.111.0.1",
-            // A new minor is a content update, not a hotfix (unless
-            // PLAYS_AS names its line).
+            // A new minor is a content update, not a hotfix.
             "v0.112.0",
             "v0.116.0",
             // Older than every supported build of its line.
@@ -392,6 +416,36 @@ mod tests {
                 Ok(GameVersion::V0_114_0),
                 "{raw:?}"
             );
+        }
+    }
+
+    /// A running game the engine has no build of is advised on the newest
+    /// supported build that is not above it: a line between two builds on
+    /// the lower one, a line after the last on the newest.
+    #[test]
+    fn a_live_game_plays_on_the_newest_build_not_above_it() {
+        let newest = *GameVersion::ALL.last().unwrap();
+        for (raw, want) in [
+            ("v0.111.0", GameVersion::V0_111_0),
+            (" V0.113.1 ", GameVersion::V0_113_0),
+            ("v0.115.0", GameVersion::V0_115_0),
+            ("0.115.3", GameVersion::V0_115_0),
+            ("v0.112.0", GameVersion::V0_111_0),
+            ("v0.110.4", GameVersion::V0_107_1),
+            ("v0.116.0", newest),
+            ("v1.0.0", newest),
+        ] {
+            assert_eq!(GameVersion::for_live_game(raw), Ok(want), "{raw:?}");
+        }
+        for bad in [
+            "",
+            "banana",
+            "v0.107.0",
+            "v0.103.2",
+            "v0.113.1-beta",
+            "0.111",
+        ] {
+            assert!(GameVersion::for_live_game(bad).is_err(), "{bad:?}");
         }
     }
 

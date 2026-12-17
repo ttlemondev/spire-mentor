@@ -816,8 +816,15 @@ fn apply_damage_with_final_impl(
     // `LoseHpInternal`'s clamps. So a Thorns reflect that changes the target
     // (Twine's block, an Inferno hit, a spent Buffer) does not change this
     // hit's result. Earlier builds fired the hook first and computed after it.
+    //
+    // v0.115.0 keeps that result model but works the hit out again after the
+    // hook (CreatureCmd.cs:334-336), so the reflect counts once more; the
+    // first `GetDamageResults` (:312) is left feeding the hit VFX only:
+    //
+    // [decompiled C# omitted — see the cited path]
     let results_first = state.game_version >= crate::GameVersion::V0_114_0;
-    if !results_first {
+    let hook_before_results = !results_first || state.game_version >= crate::GameVersion::V0_115_0;
+    if hook_before_results {
         hooks::dispatch_before_damage_received(state, &ctx);
     }
 
@@ -937,7 +944,9 @@ fn apply_damage_with_final_impl(
     // (block, the `AfterModifyingHpLost*` reactions, the HP loss).
     let dry_run_hp = state.creatures[creature_idx].current_hp;
     if results_first {
-        hooks::dispatch_before_damage_received(state, &ctx);
+        if !hook_before_results {
+            hooks::dispatch_before_damage_received(state, &ctx);
+        }
         strip_block(state, absorbed);
         if let Some(pid) = claimed_buffer {
             spend_buffer(state, pid);
@@ -1402,28 +1411,10 @@ fn owner_block_result_hooks(state: &mut CombatState, tail: &HitTail, fully_block
             let _ = crate::relic_effects::dispatch_after_damage_given(state, &dg_ctx);
         }
     }
-    hooks::dispatch_after_damage_received(state, &ctx, 0);
     // `ReflectPower.AfterDamageReceived` (ReflectPower.cs:21-24): a powered
-    // hit's blocked part goes back to the dealer, as on the player's own
-    // results (`combat_loop::apply_damage_to_player`).
-    if state.player.current_hp > 0 && state.player_power_amount(crate::PowerKind::Reflect) > 0 {
-        let reflect_amt = crate::powers::regent::reflect_damage_to_dealer(
-            blocked,
-            !matches!(dealer, CreatureRef::Player),
-            props.is_powered(),
-        );
-        if reflect_amt > 0 {
-            hooks::apply_effect(
-                state,
-                hooks::Effect::DealHpLoss {
-                    dealer: CreatureRef::Player,
-                    target: dealer,
-                    amount: reflect_amt,
-                    props: ValueProps::UNPOWERED,
-                },
-            );
-        }
-    }
+    // hit's blocked part goes back to the dealer, among the player's powers,
+    // as on the player's own results (`combat_loop::apply_damage_to_player`).
+    hooks::dispatch_after_damage_received_to_player(state, &ctx, 0, blocked);
 }
 
 /// The seated player or their Osty: the dealers whose `ValueProp.Move` hits

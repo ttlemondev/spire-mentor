@@ -206,7 +206,7 @@ def compare_one(rec: str, voc: dict[int, str], weights: str) -> dict[str, Any]:
     seed = meta["seed"]
     with tempfile.TemporaryDirectory(prefix="corpus_cmp") as tmp:
         n_rows, r_rows = f"{tmp}/n.jsonl", f"{tmp}/r.jsonl"
-        env = os.environ | {"STS2_E2E_ROW_DUMP": n_rows}
+        env = os.environ | {"STS2_E2E_ROW_DUMP": n_rows, "STS2_E2E_CHARACTER": meta["character"]}
         native = subprocess.run(
             [str(PLAY_TRACE), weights, str(seed), "1", "1"],
             env=env,

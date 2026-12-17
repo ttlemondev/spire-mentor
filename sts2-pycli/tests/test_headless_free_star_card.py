@@ -9,8 +9,9 @@ costing stars the Silent never has, and as unplayable. Same fields as the
 mod's ``SimStateExtractor`` (``PROTOCOL.md`` "Card object").
 
 Seed ``STARPROBE14`` (v0.107.1) / ``STARPROBE31`` (v0.111.0) /
-``STARPROBE69`` (v0.113.0): the Splash offer holds Astral Pulse (printed 3
-stars at every build, ``AstralPulse.cs``).
+``STARPROBE69`` (v0.113.0, v0.114.0) / ``STARPROBE10`` (v0.115.0): the
+Splash offer holds Astral Pulse (printed 3 stars at every build,
+``AstralPulse.cs``).
 """
 
 from __future__ import annotations
@@ -22,11 +23,15 @@ STAR_CARD = "CARD.ASTRAL_PULSE"
 #: A Silent seed whose first Splash offers `STAR_CARD`, per game build: v0.111.0
 #: rehashed every seed (XxHash64), so STARPROBE14 offers other cards there;
 #: STARPROBE69 was found on the v0.113.0 C# headless (STARPROBE1..68 offer none).
+#: v0.115.0's Fear and Steady Cadence are Skills, so they left Splash's Attack
+#: pool and the same seeds roll other cards: STARPROBE10 is the first that
+#: offers it there.
 _STAR_SEED = {
     "v0.107.1": "STARPROBE14",
     "v0.111.0": "STARPROBE31",
     "v0.113.0": "STARPROBE69",
     "v0.114.0": "STARPROBE69",
+    "v0.115.0": "STARPROBE10",
 }
 
 

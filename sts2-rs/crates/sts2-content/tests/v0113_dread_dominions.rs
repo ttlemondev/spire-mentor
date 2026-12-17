@@ -779,6 +779,36 @@ fn soul_fysh_adds_a_beckon_at_a_shuffle_rng_position() {
     assert_eq!(rest.as_slice(), plain.player.draw.as_slice());
 }
 
+/// v0.115.0 passes no creator for the Beckon (SoulFyshDominion.cs:28:
+/// `AddToCombatAndPreview<Beckon>(player.Creature, PileType.Draw, 1, null,
+/// CardPilePosition.Random)`), so it is no longer a card the player
+/// generated; v0.114.0 passed the player. Same pile slot, same one
+/// `Shuffle` read.
+#[test]
+fn soul_fysh_beckon_has_no_creator_on_v0115() {
+    let run = |version: GameVersion| {
+        let mut state = dread(Some(Dominion::SoulFysh), &SLEEPER);
+        state.game_version = version;
+        assert_eq!(start_combat(&mut state), StepResult::Advanced);
+        let at = state
+            .player
+            .draw
+            .iter()
+            .position(|u| state.cards[u.0.get() as usize - 1].card_id == CardId::Beckon)
+            .expect("the Beckon is in the draw pile");
+        (
+            state.player.generated_cards_this_combat,
+            at,
+            state.run_rng.shuffle.next_int(0, 1000),
+        )
+    };
+    let (generated_115, at_115, rng_115) = run(GameVersion::V0_115_0);
+    let (generated_114, at_114, rng_114) = run(GameVersion::V0_114_0);
+    assert_eq!(generated_115, 0, "v0.115.0: no creator");
+    assert_eq!(generated_114, 1, "v0.114.0: the player is the creator");
+    assert_eq!((at_115, rng_115), (at_114, rng_114));
+}
+
 // ─────────────────────────── KnowledgeDemon ───────────────────────────
 
 /// A KnowledgeDemon-dominion combat parked on the turn-1 choice.

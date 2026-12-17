@@ -33,6 +33,20 @@
 #
 # The gate runs at low CPU and IO priority (GATE_NICE, default 10; 0 = off)
 # so a training or benchmark on the same box keeps its cores.
+#
+# When the Rust and the Python test lanes both run, they share the cores:
+# nextest gets 3/8 of them and pytest's `-n auto` half (12 and 16 of 32).
+# Each on every core, the tests that start game hosts starved: three of them
+# ran past pytest's 600 s `timeout` (64 s alone), twice in a row, and the
+# longest Rust test ran over 480 s of nextest's 600 (GH #2194). With the
+# shares both lanes also finished sooner. NEXTEST_TEST_THREADS and
+# PYTEST_XDIST_AUTO_NUM_WORKERS override them; one lane alone keeps every core.
+#
+# The tests see a GPU only when one is idle (scripts/gate-gpu.sh; nine
+# tenths of its memory free, or GATE_GPU_MIN_FREE_MB where a box sets it): on
+# a box whose cards run other jobs the CUDA tests failed instead of skipping
+# (GH #2183). When none is idle they skip, and the gate says so at the start
+# and at the end.
 set -uo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -87,10 +101,26 @@ fi
 # Windows has none: there the test is skipped, and the runner's own gate of the
 # batch still runs it.
 if [ "$all" = 1 ] || grep -q '^scripts/' <<<"${changed:-scripts/}"; then
+  scripts/test-gate-gpu.sh >/dev/null || { scripts/test-gate-gpu.sh; exit 1; }
   if command -v flock >/dev/null 2>&1; then
     scripts/test-land-runner.sh || exit 1
   else
     echo "gate: skipping scripts/test-land-runner.sh: no flock here (the runner's gate runs it)"
+  fi
+fi
+
+# A GPU for the tests only when one is idle (see the header).
+# shellcheck source=scripts/gate-gpu.sh
+. scripts/gate-gpu.sh
+[ "$static" = 1 ] || gate_pick_gpu
+
+# Both test lanes at once: share the cores (see the header).
+if [ "$static" = 0 ] && [ "$rust" = 1 ] && [ "$py" = 1 ]; then
+  cores=$(nproc 2>/dev/null || echo "${NUMBER_OF_PROCESSORS:-0}")
+  if [ "$cores" -ge 4 ] 2>/dev/null; then
+    export NEXTEST_TEST_THREADS="${NEXTEST_TEST_THREADS:-$((cores * 3 / 8))}"
+    export PYTEST_XDIST_AUTO_NUM_WORKERS="${PYTEST_XDIST_AUTO_NUM_WORKERS:-$((cores / 2))}"
+    echo "gate: both test lanes on $cores cores: nextest on $NEXTEST_TEST_THREADS threads, pytest on $PYTEST_XDIST_AUTO_NUM_WORKERS workers"
   fi
 fi
 
@@ -183,6 +213,7 @@ done
 # The e2e parity tests pass by skipping on a host without their fixtures
 # (#1945 broke main that way); say so where it can't be missed.
 scripts/e2e-fixtures.sh gate-warn "$base"
+[ -z "$GATE_GPU_SKIPPED" ] || echo "$GATE_GPU_SKIPPED"
 
 if [ "$static" = 1 ]; then
   echo "gate: static checks passed in $((SECONDS - start)) s"

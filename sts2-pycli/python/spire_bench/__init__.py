@@ -11,4 +11,7 @@ Milestone 2 of ``docs/plans/2026-11-11-spire-bench.md``. The wire format is
 * :mod:`spire_bench.gateway` - the HTTP server (FastAPI).
 * :mod:`spire_bench.verify` - replays a transcript on a local host.
 * :mod:`spire_bench.client` - the SDK (standard library only) and a random bot.
+* :mod:`spire_bench.registry` - invites, registered agents and their tokens.
+* :mod:`spire_bench.entries` - an entry's profile and fidelity cards, checked and kept.
+* :mod:`spire_bench.author` - an author's commands: register, send the entry.
 """

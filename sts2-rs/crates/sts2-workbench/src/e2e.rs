@@ -28,12 +28,72 @@ use sts2_e2e::tokens::{self, TokCache};
 /// The weights file the host serves under `/e2e/` (the static build copies
 /// `sts2-pycli/data/e2e/<this>`).
 pub const E2E_FILE: &str = "allchar_e2e_d11000_ema0999.e2ew";
-/// The Fool's own student (GH #1535): a v0.114.0 net, served beside
+/// The Fool's own student (GH #1535): a v0.115.0 net (the v0.114.0 one
+/// fine-tuned on v0.115.0's melodies, GH #2197), served beside
 /// [`E2E_FILE`] and fetched only when a Fool run needs it.
-pub const E2E_FOOL_FILE: &str = "fool_e2e_v0114_d1650_ema0996.e2ew";
-/// The build the Fool's student plays (the reworked Fool of v0.114.0).
-pub const FOOL_GAME_VERSION: &str = "v0.114.0";
+pub const E2E_FOOL_FILE: &str = "fool_e2e_v0115_d330_ema0999.e2ew";
+/// The build the Fool's student plays (the Fool's melodies of v0.115.0).
+pub const FOOL_GAME_VERSION: &str = "v0.115.0";
+/// Ironclad's Dread student (a v0.114.0 fine-tune of the all-character net
+/// on Dread runs, `docs/experiments/2026-12-05-e2e-dread-ironclad.md`):
+/// served beside [`E2E_FILE`] and fetched only when a Dread Ironclad run
+/// needs it.
+pub const E2E_DREAD_FILE: &str = "ironclad_dread_e2e_v0114_d200_ema0999.e2ew";
+/// The build the Dread student plays.
+pub const DREAD_GAME_VERSION: &str = "v0.114.0";
+pub use sts2_core::GameMode;
 pub use sts2_e2e::env::CharacterId;
+
+/// Whether a `mode` run of `character` is played by the Dread student
+/// ([`E2E_DREAD_FILE`]): Ironclad in Dread.
+#[must_use]
+pub fn is_dread_student(character: CharacterId, mode: GameMode) -> bool {
+    mode == GameMode::Dread && character == CharacterId::Ironclad
+}
+
+/// 400 text unless a student plays `character` in `mode`: every character
+/// in a standard run, Ironclad alone in Dread, nobody in Blitz.
+///
+/// # Errors
+///
+/// A mode no student plays for `character`.
+pub fn check_mode(character: CharacterId, mode: GameMode) -> Result<(), String> {
+    if mode.is_default() || is_dread_student(character, mode) {
+        return Ok(());
+    }
+    Err(if mode == GameMode::Dread {
+        trf(
+            "Instinct plays Dread as Ironclad only (not {name})",
+            &[("name", &sts2_wire::emit::names::character_str(character))],
+        )
+    } else {
+        trf(
+            "Instinct does not play {mode} runs",
+            &[("mode", &mode.name())],
+        )
+    })
+}
+
+/// The weights file that plays `character` in a `mode` run.
+#[must_use]
+pub fn file_for_run(character: CharacterId, mode: GameMode) -> &'static str {
+    if is_dread_student(character, mode) {
+        E2E_DREAD_FILE
+    } else {
+        file_for(character)
+    }
+}
+
+/// The build `character`'s student plays a `mode` run on: v0.114.0 for the
+/// Dread student, else [`build_for`].
+#[must_use]
+pub fn build_for_run(character: CharacterId, mode: GameMode) -> sts2_core::GameVersion {
+    if is_dread_student(character, mode) {
+        sts2_core::GameVersion::V0_114_0
+    } else {
+        build_for(character)
+    }
+}
 
 /// Whether `character` is played by the Fool's net ([`E2E_FOOL_FILE`]).
 #[must_use]
@@ -41,7 +101,7 @@ pub fn is_fool(character: CharacterId) -> bool {
     character == CharacterId::Fool
 }
 
-/// The weights file that plays `character`.
+/// The weights file that plays `character` in a standard run.
 #[must_use]
 pub fn file_for(character: CharacterId) -> &'static str {
     if is_fool(character) {
@@ -51,12 +111,12 @@ pub fn file_for(character: CharacterId) -> &'static str {
     }
 }
 
-/// The build `character`'s student plays: v0.114.0 for the Fool, else
+/// The build `character`'s student plays: v0.115.0 for the Fool, else
 /// [`GAME_VERSION`].
 #[must_use]
 pub fn build_for(character: CharacterId) -> sts2_core::GameVersion {
     if is_fool(character) {
-        sts2_core::GameVersion::V0_114_0
+        sts2_core::GameVersion::V0_115_0
     } else {
         sts2_core::GameVersion::V0_111_0
     }
@@ -72,10 +132,10 @@ pub fn tables(net: &E2eNet) -> sts2_e2e::build::Scope {
 pub const DEFAULT_CHARACTER: &str = "Ironclad";
 /// The characters Instinct plays, for messages ("Ironclad, Silent, ...
 /// and Fool"), from `sts2_e2e::env::characters_for` (the Fool's net plays
-/// v0.114.0).
+/// v0.115.0).
 #[must_use]
 pub fn characters_label() -> String {
-    let names: Vec<&str> = sts2_e2e::env::characters_for(sts2_core::GameVersion::V0_114_0)
+    let names: Vec<&str> = sts2_e2e::env::characters_for(sts2_core::GameVersion::V0_115_0)
         .iter()
         .map(|c| sts2_wire::emit::names::character_str(*c))
         .collect();
@@ -92,7 +152,7 @@ pub fn characters_label() -> String {
 ///
 /// A character outside `sts2_e2e::env::CHARACTERS`.
 pub fn character(name: &str) -> Result<CharacterId, String> {
-    sts2_e2e::env::parse_character_for(name, sts2_core::GameVersion::V0_114_0).map_err(|_| {
+    sts2_e2e::env::parse_character_for(name, sts2_core::GameVersion::V0_115_0).map_err(|_| {
         trf(
             "Instinct plays {characters} only (not {name})",
             &[("characters", &characters_label()), ("name", &name)],
@@ -119,21 +179,26 @@ pub type MsClock = fn() -> f64;
 /// # Errors
 ///
 /// A malformed file, or a `game_version` stamp other than [`GAME_VERSION`]
-/// (the all-character net) or [`FOOL_GAME_VERSION`] (the Fool's).
+/// (the all-character net), [`FOOL_GAME_VERSION`] (the Fool's) or
+/// [`DREAD_GAME_VERSION`] (Ironclad's Dread one).
 pub fn load(bytes: &[u8]) -> Result<Net, String> {
     let net = E2eNet::from_bytes(bytes)?;
     match net.header().game_version.as_deref() {
-        Some(v) if v != GAME_VERSION && v != FOOL_GAME_VERSION => Err(format!(
-            "e2e weights are stamped for {v}, the students play {GAME_VERSION} and {FOOL_GAME_VERSION}"
+        Some(v) if ![GAME_VERSION, FOOL_GAME_VERSION, DREAD_GAME_VERSION].contains(&v) => Err(format!(
+            "e2e weights are stamped for {v}, the students play {GAME_VERSION}, {DREAD_GAME_VERSION} and {FOOL_GAME_VERSION}"
         )),
         _ => Ok(Rc::new(net)),
     }
 }
 
-/// The file a loaded net is served as: [`E2E_FOOL_FILE`] for a v0.114.0 net.
+/// The file a loaded net is served as: [`E2E_DREAD_FILE`] for one stamped
+/// `game_mode: "dread"`, [`E2E_FOOL_FILE`] for a v0.115.0 one, else
+/// [`E2E_FILE`] (a v0.111.0 net).
 #[must_use]
 pub fn file_of(net: &E2eNet) -> &'static str {
-    if net.build().ok() == Some(sts2_core::GameVersion::V0_114_0) {
+    if net.header().game_mode.as_deref() == Some("dread") {
+        E2E_DREAD_FILE
+    } else if net.build().ok() == Some(sts2_core::GameVersion::V0_115_0) {
         E2E_FOOL_FILE
     } else {
         E2E_FILE
@@ -701,8 +766,33 @@ mod tests {
         // The Fool has its own net, on its own build (GH #1535).
         let fool = character("Fool").unwrap();
         assert_eq!(file_for(fool), E2E_FOOL_FILE);
-        assert_eq!(build_for(fool), sts2_core::GameVersion::V0_114_0);
+        assert_eq!(build_for(fool), sts2_core::GameVersion::V0_115_0);
         assert_eq!(file_for(character("Silent").unwrap()), E2E_FILE);
+    }
+
+    /// Ironclad's Dread runs have their own v0.114.0 net; no student plays
+    /// another character's Dread run or a Blitz run.
+    #[test]
+    fn dread_is_ironclads_own_net() {
+        let ic = character("Ironclad").unwrap();
+        let silent = character("Silent").unwrap();
+        assert_eq!(file_for_run(ic, GameMode::Dread), E2E_DREAD_FILE);
+        assert_eq!(
+            build_for_run(ic, GameMode::Dread),
+            sts2_core::GameVersion::V0_114_0
+        );
+        assert_eq!(file_for_run(ic, GameMode::Standard), E2E_FILE);
+        assert_eq!(
+            build_for_run(ic, GameMode::Standard),
+            sts2_core::GameVersion::V0_111_0
+        );
+        assert!(check_mode(ic, GameMode::Dread).is_ok());
+        assert!(check_mode(silent, GameMode::Standard).is_ok());
+        assert_eq!(
+            check_mode(silent, GameMode::Dread).unwrap_err(),
+            "Instinct plays Dread as Ironclad only (not Silent)"
+        );
+        assert!(check_mode(ic, GameMode::Blitz).is_err());
     }
 
     /// Every character the net plays runs through the brain's loop (GH #1197).

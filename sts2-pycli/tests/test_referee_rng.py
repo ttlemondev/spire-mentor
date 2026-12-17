@@ -78,6 +78,11 @@ def test_the_same_key_and_actions_reproduce_the_game_and_another_key_does_not():
     assert first["draws"] > 0
     # Every field the host sent in this run was classified as public or hidden.
     assert first["unclassified_fields"] == []
+    # And the rest of the view contract held: types, required fields, and no
+    # value that was only in a text (tests/test_view_contract.py).
+    assert first["mistyped_fields"] == []
+    assert first["missing_fields"] == []
+    assert first["text_only_vars"] == []
 
     again = _play(KEY, actions=first["actions"])
     assert again["digest"] == first["digest"]
@@ -140,7 +145,7 @@ def test_keyed_draws_are_uniform_through_the_games_own_rng_api():
     # One counter step per draw: int + bool + float + the shuffle's own draws.
     # From v0.113.0 the shuffle draws once (a child Rng's seed) and runs its
     # four swaps on that child stream.
-    per_sample = 4 if sts2_client.GAME_VERSION in ("v0.113.0", "v0.114.0") else 7
+    per_sample = 4 if sts2_client.GAME_VERSION in ("v0.113.0", "v0.114.0", "v0.115.0") else 7
     assert got["counter"] >= samples * per_sample
     # Critical values at p = 0.001. The key is fixed, so this cannot flake.
     for name, critical in [
@@ -813,6 +818,7 @@ REWARD_LABELS = {
     "v0.111.0": "REWARD0",
     "v0.113.0": "REWARD1",
     "v0.114.0": "REWARD1",
+    "v0.115.0": "REWARD1",
 }
 REWARD_LABEL = REWARD_LABELS.get(sts2_client.GAME_VERSION, "REWARD6")
 

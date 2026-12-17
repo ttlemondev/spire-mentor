@@ -3,15 +3,17 @@
 Instinct plays each game seed on the headless host, as the seed-match
 comparison's real side does (``docs/experiments/2026-11-21-spire-bench-paired/
 seed_match/real_trace.py``), and every host command and reply goes to
-``<out>/<seed>.jsonl.gz``. The runs are split over ``--workers`` processes,
-each its own host; a seed whose file exists is skipped, so a stopped
-recording resumes where it stopped. Each worker appends one outcome line per
+``<out>/<seed>.jsonl.gz``. ``--workers`` processes (default: 1.5 per CPU),
+each with its own host, take seeds from a shared queue (:mod:`work_queue`,
+claims under ``<out>/claims/``) as they finish, so no worker idles while
+seeds remain; a seed whose file exists is skipped, so a stopped recording
+resumes where it stopped. Each worker appends one outcome line per
 run to ``<out>/outcomes.<worker>.jsonl`` and logs to ``<out>/logs/``.
 
 Usage::
 
     STS2_GAME_VERSION=v0.111.0 PYTHONPATH=python .venv/bin/python \\
-        python/record_corpus.py --out <dir> --start 180000000 --n 1000 --workers 16
+        python/record_corpus.py --out <dir> --start 180000000 --n 1000
 """
 
 from __future__ import annotations
@@ -21,11 +23,11 @@ import json
 import logging
 import os
 import random
-import subprocess
 import sys
 import time
 from pathlib import Path
 
+import work_queue
 from game_modes import apply_game_modes
 
 os.environ.setdefault("STS2_MIRROR_OBSERVE", "1")
@@ -41,11 +43,11 @@ def _run_worker(args: argparse.Namespace) -> None:
     from sts2_hint.recommender import RecommendConfig
 
     out = Path(args.out)
-    seeds = [
-        s
-        for s in range(args.start, args.start + args.n)
-        if (s - args.start) % args.workers == args.worker
-    ]
+    seeds = work_queue.jobs(
+        out / "claims",
+        range(args.start, args.start + args.n),
+        lambda s: (out / f"{s}.jsonl.gz").exists(),
+    )
     instinct = InstinctPolicy(
         args.character, args.ascension, os.environ.get("STS2_GAME_VERSION", "v0.111.0")
     )
@@ -57,8 +59,6 @@ def _run_worker(args: argparse.Namespace) -> None:
     with open(out / f"outcomes.{args.worker}.jsonl", "a", encoding="utf-8") as fh:
         for seed in seeds:
             path = out / f"{seed}.jsonl.gz"
-            if path.exists():
-                continue
             t0 = time.monotonic()
             instinct.new_run()
             game = RecordingHost(path, meta_base | {"seed": seed})
@@ -93,16 +93,25 @@ def _run_worker(args: argparse.Namespace) -> None:
 
 def _launch(args: argparse.Namespace) -> None:
     out = Path(args.out)
-    (out / "logs").mkdir(parents=True, exist_ok=True)
+    out.mkdir(parents=True, exist_ok=True)
     (out / "DONE").unlink(missing_ok=True)  # a resumed recording is not done yet
-    procs = []
-    for w in range(args.workers):
-        cmd = [sys.executable, __file__, *sys.argv[1:], "--worker", str(w)]
-        log = open(out / "logs" / f"worker{w}.log", "a", encoding="utf-8")
-        nice = ["nice", "-n", str(args.nice)] if args.nice else []
-        procs.append(subprocess.Popen(nice + cmd, stdout=log, stderr=subprocess.STDOUT))
+
+    def done(seed: object) -> bool:
+        return (out / f"{seed}.jsonl.gz").exists()
+
+    # Nothing runs yet, so a claim without a recording is a stopped worker's.
+    work_queue.release(out / "claims", done)
+    procs = work_queue.spawn(
+        args.workers,
+        lambda w: [__file__, *sys.argv[1:], "--worker", str(w)],
+        out / "logs",
+        args.nice,
+    )
     codes = [p.wait() for p in procs]
-    (out / "DONE").write_text(json.dumps({"exit_codes": codes}) + "\n", encoding="utf-8")
+    lost = work_queue.unfinished(out / "claims", done)
+    (out / "DONE").write_text(
+        json.dumps({"exit_codes": codes, "unfinished": lost}) + "\n", encoding="utf-8"
+    )
 
 
 def main() -> None:
@@ -110,7 +119,7 @@ def main() -> None:
     ap.add_argument("--out", required=True)
     ap.add_argument("--start", type=int, required=True)
     ap.add_argument("--n", type=int, required=True)
-    ap.add_argument("--workers", type=int, default=1)
+    ap.add_argument("--workers", type=int, default=work_queue.default_workers())
     ap.add_argument("--character", default="Ironclad")
     ap.add_argument("--ascension", type=int, default=10)
     ap.add_argument("--nice", type=int, default=19)
@@ -120,6 +129,13 @@ def main() -> None:
         _launch(args)
     else:
         logging.basicConfig(level=logging.WARNING, format="%(asctime)s %(name)s %(message)s")
+        # Each worker's mirror divergences go to the run, capped: a blind
+        # mirror diverges at most decisions (combat_mirror.LOG_MAX_ENV).
+        os.environ.setdefault(
+            "STS2_MIRROR_LOG",
+            str(Path(args.out) / "logs" / f"mirror_divergences.{args.worker}.jsonl"),
+        )
+        os.environ.setdefault("STS2_MIRROR_LOG_MAX_MB", "64")
         _run_worker(args)
 
 

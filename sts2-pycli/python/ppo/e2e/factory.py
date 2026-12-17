@@ -39,6 +39,9 @@ from . import build as _build
 from . import contracts as C
 
 GAME_VERSION = _build.GAME_VERSION
+# The lane's game mode (`build.GAME_MODE`: "standard", or "dread" under
+# `STS2_E2E_GAME_MODE=dread`). Every run built or checked here is in it.
+GAME_MODE = _build.GAME_MODE
 # The campaign's character. A process plays one: `STS2_E2E_CHARACTER` names it
 # before the process starts (spawned workers inherit it, as with the game
 # version); unset, it is Ironclad. Another character's rows carry the "chars"
@@ -210,6 +213,7 @@ def new_run(
         act1=ACT1,
         game_version=GAME_VERSION,
         mode=MODE,
+        game_mode=GAME_MODE,
         interactive_potion_swap=interactive_potion_swap,
         ooc_potion_actions=fill_ooc_potion(),
         reward_screen=fill_reward_screen(),
@@ -245,6 +249,11 @@ def check_run(
         raise AssertionError(
             "RunManager is not a campaign run: (mode, interactive_potion_swap, "
             f"character, ascension_level) = {got}, expected {want}"
+        )
+    if str(rm.game_mode) != GAME_MODE:
+        raise AssertionError(
+            f"RunManager game_mode={rm.game_mode!r}, the lane plays {GAME_MODE!r} "
+            f"({_build.MODE_ENV})"
         )
     if bool(rm.ooc_potion_actions) != fill_ooc_potion():
         raise AssertionError(

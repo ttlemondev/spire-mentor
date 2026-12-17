@@ -597,3 +597,41 @@ def test_a_bad_decision_costs_only_its_own_run_in_a_batch(monkeypatch):
     assert done[0][1]["outcome"] == "error" and "tokenize differently" in done[0][1]["error"]
     assert sorted(g.seed for g in pl._games) == [1, 3]
     assert all(g.decisions == 1 for g in pl._games)
+
+
+@needs_tree_wheel
+def test_the_rust_env_plays_the_reference_games(tmp_path):
+    """`ppo.e2e.rseval` (Rust env, Rust tokens, packed student) writes the rows of
+    the reference (`env.E2EEnv`, `net.make_student`) on the same checkpoint. Both
+    arms batch the same games, so only the packed-vs-padded forward differs; the
+    sharpened heads keep its rounding away from a near-tie."""
+    import torch
+    from ppo.e2e import net as N
+    from ppo.e2e import rseval
+
+    torch.manual_seed(0)
+    net = N.E2ENet(N.NetConfig(num_hidden=64, dim=64, n_layers=2, ffn=176, head_hidden=64))
+    with torch.no_grad():
+        for head in (net.head_combat, net.head_ooc):
+            head.out.weight.mul_(30.0)
+    ckpt = tmp_path / "student.pt"
+    N.save_checkpoint(ckpt, net)
+    rows = {}
+    for name, args in (
+        ("ref", ["--policy", "ppo.e2e.net:make_student", "--games", 3]),
+        ("rs", ["--policy", rseval.POLICY, "--env", rseval.ENV, "--games", 3]),
+    ):
+        r = evaluate(
+            "run", "ST", "SMOKE", 6, SMOKE0, *args, "--ckpt", ckpt, "--procs", 2,
+            "--evals", tmp_path / f"ev-{name}", *LOOSE,
+        )  # fmt: skip
+        assert r.returncode == 0, r.stderr
+        rows[name] = [
+            json.loads(x) for f in arm_files(tmp_path / f"ev-{name}", "SMOKE", "ST").values()
+            for x in f.splitlines()
+        ]  # fmt: skip
+    assert len(rows["ref"]) == 6 and all(r["outcome"] != "error" for r in rows["ref"])
+    drop = {"policy", "env"}
+    assert [{k: v for k, v in r.items() if k not in drop} for r in rows["rs"]] == [
+        {k: v for k, v in r.items() if k not in drop} for r in rows["ref"]
+    ]

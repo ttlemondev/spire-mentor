@@ -27,37 +27,81 @@ use super::{
 
 // ── TheArchitect ─────────────────────────────────────────────────────
 
-/// `TheArchitect::proceed` — flavor-only outcome. Python's
-/// `EventResult` carries `event_combat_setup="the_architect"` +
-/// `post_combat_phase="RUN_OVER"`, which are run-loop driver fields
-/// not yet ported. When the act-transition surface lands, this
-/// handler will write a hand-off marker into `RunState` so the
-/// driver can launch the final combat. Today it just signals
-/// finished — the run-loop driver short-circuits before the option
-/// is actually presentable in pool play. Port pin:
-/// `act3.py:41-47`.
+/// How many lines The Architect speaks to `character` on a profile with no
+/// win for it (`VisitIndex = 0`, `TheArchitect.DefineDialogues`; the same in
+/// v0.107.1 through v0.114.0). The Spire Bench referee's profile never wins,
+/// so it always plays these. Each line is one choice; the last is Proceed.
+#[must_use]
+pub const fn the_architect_lines(character: sts2_core::CharacterId) -> u8 {
+    use sts2_core::CharacterId as C;
+    match character {
+        C::Silent => 1,
+        C::Ironclad | C::Necrobinder => 2,
+        C::Defect | C::Regent | C::Fool => 3,
+    }
+}
+
+/// A dialogue line's Continue / Respond (`TheArchitect.AdvanceDialogue`).
+fn the_architect_continue(state: &mut RunState) -> EventOutcome {
+    state.event_state.page += 1;
+    EventOutcome {
+        finished: false,
+        description: String::new(),
+        effects: Vec::new(),
+    }
+}
+
+/// The last line's Proceed (`TheArchitect.WinRun`): the run manager stamps
+/// the win once the event closes (GH #2140).
 fn the_architect_proceed(_state: &mut RunState) -> EventOutcome {
     EventOutcome::finished("The Architect emerges.")
 }
 
-const THE_ARCHITECT_OPTIONS: &[EventOptionSpec] = &[EventOptionSpec {
-    option_id: "proceed",
-    loc_key: "",
-    default_label: "Proceed",
-    default_description: "The Architect emerges.",
-    default_vars: &[],
-    vars_fn: None,
-    title_vars_fn: None,
-    handler: the_architect_proceed,
-}];
+/// One option per page: Continue on every line but the last, then Proceed.
+fn the_architect_generate_options(state: &RunState, spec: &EventSpec) -> Vec<EventOptionInfo> {
+    let last = the_architect_lines(state.character_id).saturating_sub(1);
+    let keep = if state.event_state.page < last {
+        "continue"
+    } else {
+        "proceed"
+    };
+    let mut opts = default_option_info_from_spec(state, spec);
+    opts.retain(|o| o.option_id == keep);
+    opts
+}
 
-/// `TheArchitect` static spec. Port pin:
-/// `sts2-rl-agent@01c094d:sts2_env/events/act3.py:27`.
+const THE_ARCHITECT_OPTIONS: &[EventOptionSpec] = &[
+    EventOptionSpec {
+        option_id: "continue",
+        // `THE_ARCHITECT.CONTINUE` is a row of ancients.json, which the
+        // event loc lookup does not read: the label stays the default.
+        loc_key: "",
+        default_label: "Continue",
+        default_description: "",
+        default_vars: &[],
+        vars_fn: None,
+        title_vars_fn: None,
+        handler: the_architect_continue,
+    },
+    EventOptionSpec {
+        option_id: "proceed",
+        loc_key: "",
+        default_label: "Proceed",
+        default_description: "The Architect emerges.",
+        default_vars: &[],
+        vars_fn: None,
+        title_vars_fn: None,
+        handler: the_architect_proceed,
+    },
+];
+
+/// `TheArchitect` static spec: the epilogue after the final boss, played
+/// only on an `architect_epilogue` run.
 pub const THE_ARCHITECT: EventSpec = EventSpec {
     id: EventId::TheArchitect,
     python_name: "TheArchitect",
     is_allowed: never_allowed,
-    generate_options: default_option_info_from_spec,
+    generate_options: the_architect_generate_options,
     options: THE_ARCHITECT_OPTIONS,
 };
 
@@ -575,8 +619,9 @@ mod tests {
     fn the_architect_spec_matches_python_pin() {
         assert_eq!(THE_ARCHITECT.python_name, "TheArchitect");
         assert_eq!(THE_ARCHITECT.id.python_name(), "TheArchitect");
-        assert_eq!(THE_ARCHITECT.options.len(), 1);
-        assert_eq!(THE_ARCHITECT.options[0].option_id, "proceed");
+        assert_eq!(THE_ARCHITECT.options.len(), 2);
+        assert_eq!(THE_ARCHITECT.options[0].option_id, "continue");
+        assert_eq!(THE_ARCHITECT.options[1].option_id, "proceed");
         let rs = RunState::new();
         assert!(!(THE_ARCHITECT.is_allowed)(&rs));
     }
@@ -584,8 +629,11 @@ mod tests {
     #[test]
     fn the_architect_proceed_finishes() {
         let mut rs = RunState::new();
-        let outcome = (THE_ARCHITECT.options[0].handler)(&mut rs);
+        let outcome = (THE_ARCHITECT.options[1].handler)(&mut rs);
         assert!(outcome.finished);
+        let outcome = (THE_ARCHITECT.options[0].handler)(&mut rs);
+        assert!(!outcome.finished);
+        assert_eq!(rs.event_state.page, 1);
     }
 
     // ── WarHistorianRepy ──────────────────────────────────────────

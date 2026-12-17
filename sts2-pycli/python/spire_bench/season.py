@@ -35,6 +35,7 @@ from pathlib import Path
 from typing import Any
 
 from spire_bench.chain import digest
+from spire_bench.protocol import VIEW_VERSION
 from spire_bench.worker import engine_hash
 
 COMMITMENT = "spire-bench-commitment"
@@ -66,8 +67,25 @@ def make_commitment(
     game_version: str,
     limits: dict[str, Any],
     engine: str | None = None,
+    episodes: int | None = None,
+    failure_budget: float | None = None,
 ) -> tuple[dict[str, Any], bytes]:
-    """A new commitment and its secret ``K``."""
+    """A new commitment and its secret ``K``.
+
+    ``episodes`` fixes how many episodes an entry is: an agent's runs of one
+    character at one ascension and game mode. The gateway starts no more, and
+    the leaderboard scores an entry only once it started them all. Without it
+    an agent may stop when it likes, and so when it is ahead.
+
+    ``failure_budget`` is the largest share of its episodes an adapter may
+    fail to finish on its fidelity card (``spire_bench.fidelity``): above
+    it the card's two win-rate bounds are too far apart to say anything,
+    and the card is incomplete.
+    """
+    if episodes is not None and episodes < 1:
+        raise SeasonError("a season is at least one episode per entry")
+    if failure_budget is not None and not 0 <= failure_budget < 1:
+        raise SeasonError("a failure budget is a share of the episodes, from 0 up to 1")
     k = secrets.token_bytes(32)
     commitment = {
         "type": COMMITMENT,
@@ -76,9 +94,16 @@ def make_commitment(
         "drand": {"chain": drand_chain, "round": int(drand_round)},
         "game_version": game_version,
         "engine_hash": engine or engine_hash(game_version),
+        # What an observation may carry, frozen for the season: a field
+        # found missing during it goes into the next one.
+        "view_version": VIEW_VERSION,
         "limits": limits,
         "created": int(time.time()),
     }
+    if episodes is not None:
+        commitment["episodes"] = int(episodes)
+    if failure_budget is not None:
+        commitment["failure_budget"] = float(failure_budget)
     return commitment, k
 
 
@@ -171,6 +196,19 @@ def main() -> int:
     c.add_argument("--decision-deadline", type=float, default=600.0)
     c.add_argument("--run-deadline", type=float, default=6 * 3600.0)
     c.add_argument("--max-invalid", type=int, default=20)
+    c.add_argument("--max-rounds", type=int, default=100)
+    c.add_argument(
+        "--episodes",
+        type=int,
+        default=None,
+        help="episodes per agent, character, ascension and mode (3000 separates 3 points)",
+    )
+    c.add_argument(
+        "--failure-budget",
+        type=float,
+        default=None,
+        help="largest share of episodes an adapter may fail on its fidelity card (0.01)",
+    )
     r = sub.add_parser("reveal", help="the reveal to publish after the season")
     r.add_argument("season_dir")
     r.add_argument("--state", required=True, help="the gateway's state_dir")
@@ -191,10 +229,17 @@ def main() -> int:
             "decision_deadline": args.decision_deadline,
             "run_deadline": args.run_deadline,
             "max_invalid": args.max_invalid,
+            "max_rounds": args.max_rounds,
         }
         version = args.game_version or sts2_client.GAME_VERSION
         commitment, k_bytes = make_commitment(
-            args.season, args.drand_chain, args.drand_round, version, limits
+            args.season,
+            args.drand_chain,
+            args.drand_round,
+            version,
+            limits,
+            episodes=args.episodes,
+            failure_budget=args.failure_budget,
         )
         fd = os.open(out / "K.secret", os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         with os.fdopen(fd, "w", encoding="utf-8") as fh:

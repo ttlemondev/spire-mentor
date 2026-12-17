@@ -139,6 +139,15 @@ fn listener_conductors_baton_played(state: &mut CombatState, _ctx: &CardEventCtx
     if !active(state, RelicKind::ConductorsBaton) || state.is_over {
         return EffectResult::NotImplemented;
     }
+    // v0.115.0 ConductorsBaton.cs: once per completion of all three
+    // melodies (`_triggeredCompletions`), not once per turn.
+    if state.game_version >= GameVersion::V0_115_0 {
+        if !sts2_core::fool::baton_pays_finished_play(state) {
+            return EffectResult::NotImplemented;
+        }
+        sts2_core::fool::apply_to_player(state, PowerKind::ConductorsBaton, 1);
+        return EffectResult::Resolved;
+    }
     if sts2_core::fool::melodies_this_turn(state) < CONDUCTORS_BATON_MELODIES {
         return EffectResult::NotImplemented;
     }

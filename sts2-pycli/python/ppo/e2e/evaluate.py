@@ -94,6 +94,8 @@ ASCENSION = 10
 # Caps (plan section 3.2, PREREG-0 "Reward"): a capped run is a loss.
 MAX_FIGHT_TURNS = 100
 MAX_FIGHT_DECISIONS = 1000
+# Decisions in one player turn; then END_TURN is played (GH #2167, `C.MAX_TURN_DECISIONS`).
+MAX_TURN_DECISIONS = 50
 MAX_RUN_DECISIONS = 6000
 # All steps, forced ones included: a backstop for a forced-step loop.
 MAX_RUN_STEPS = 200_000
@@ -305,6 +307,7 @@ class RawEnv:
         self._fight: tuple[Any, ...] | None = None
         self._fight_rows = 0
         self._round = 0
+        self._turn_rows = 0
         self._pending: RawDecision | None = None
 
     def reset(self) -> RawDecision | RawTerminal:
@@ -348,6 +351,7 @@ class RawEnv:
                 where = (int(rm.act_index), tuple(rm.map_coord() or ()))
                 if where != self._fight:
                     self._fight, self._fight_rows, self._round = where, 0, 0
+                    self._turn_rows = 0
             if len(actions) == 1:
                 self._take(actions[0])
                 continue
@@ -355,12 +359,20 @@ class RawEnv:
                 rnd = int(rm.combat_state().get_state().get("round") or 0)
                 if rnd < self._round:  # a new fight in the same room
                     self._fight_rows = 0
+                if rnd != self._round:
+                    self._turn_rows = 0
                 self._round = rnd
                 if rnd > MAX_FIGHT_TURNS:
                     return self._end("capped", cap="turns")
+                if self._turn_rows >= MAX_TURN_DECISIONS:
+                    end = next((a for a in actions if a.get("action") == "end_turn"), None)
+                    if end is not None:  # a legal infinite turn: end it
+                        self._take(end)
+                        continue
                 if self._fight_rows >= MAX_FIGHT_DECISIONS:
                     return self._end("capped", cap="fight_decisions")
                 self._fight_rows += 1
+                self._turn_rows += 1
             if self.rows >= MAX_RUN_DECISIONS:
                 return self._end("capped", cap="run_decisions")
             self._pending = RawDecision(
@@ -941,6 +953,8 @@ def _clean_env(pin: Path | None, set_env: Sequence[str]) -> dict[str, str]:
         _build.BUILD_ENV: GAME_VERSION,
         CLEAN_MARKER: "1",
     }
+    if _build.GAME_MODES[0] != _build.GAME_MODE:  # a standard arm's env is unchanged
+        env[_build.MODE_ENV] = _build.GAME_MODE
     if pin is not None:
         env["STS2_WHEEL_PIN"] = str(pin)
     for kv in set_env:
@@ -984,6 +998,7 @@ def _config_text(args: argparse.Namespace, ident: dict[str, str]) -> str:
         f"device={args.device}",
         f"dirty={ident['dirty']}",
         *(f"env={kv}" for kv in args.set_env),
+        *([f"game_mode={_build.GAME_MODE}"] if _build.GAME_MODES[0] != _build.GAME_MODE else []),
     ]
     return "\n".join(lines) + "\n"
 

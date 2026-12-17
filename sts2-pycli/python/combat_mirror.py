@@ -95,6 +95,12 @@ OBSERVE_ENV = "STS2_MIRROR_OBSERVE"
 #: Env override for the forensic JSONL path.
 LOG_ENV = "STS2_MIRROR_LOG"
 
+#: Env cap on the divergence log, in MB (default 2048; 0 means no cap). A
+#: mirror blind to the world's dice (Spire Bench, a keyed host) diverges at
+#: most decisions, and every worker of a run appended ~1 MB/s to one shared
+#: file until it reached 33 GB. Past the cap, records are dropped.
+LOG_MAX_ENV = "STS2_MIRROR_LOG_MAX_MB"
+
 #: Env flag that arms the engine's damage-source trace and attaches the rows
 #: for the diverging step to every divergence record. GH #368.1 — an HP desync
 #: names the amount and never the cause, and the mirror re-imposes reality one
@@ -1211,9 +1217,31 @@ class CombatMirror:
         self._call("diverge", message, kind, paths, extra)
 
 
+#: Logs this process stopped writing at their cap (each gets one marker).
+_CAPPED: set[Path] = set()
+
+
+def _log_cap_bytes() -> int | None:
+    mb = float(os.environ.get(LOG_MAX_ENV, "2048"))
+    return None if mb <= 0 else int(mb * 1024 * 1024)
+
+
 def _append_jsonl(path: Path, record: dict[str, Any]) -> None:
-    """Append one forensic record. Best-effort: never masks the divergence."""
+    """Append one forensic record. Best-effort: never masks the divergence.
+
+    Nothing is written once the file has reached the cap (:data:`LOG_MAX_ENV`).
+    """
     try:
+        cap = _log_cap_bytes()
+        if cap is not None and path.exists() and path.stat().st_size >= cap:
+            if path not in _CAPPED:
+                # One marker, so a count of this log is not read as complete.
+                _CAPPED.add(path)
+                with path.open("a", encoding="utf-8") as f:
+                    f.write(
+                        json.dumps({"ts": time.time(), "capped": True, "cap_bytes": cap}) + "\n"
+                    )
+            return
         path.parent.mkdir(parents=True, exist_ok=True)
         with path.open("a", encoding="utf-8") as f:
             f.write(json.dumps(record, default=str) + "\n")

@@ -355,6 +355,19 @@ makes EVERY decision of the run, fights included, with no search. Plan:
   character (one of the five), v0.111.0, act 1 rolled, potion swap on,
   ascension default 10. The run
   identity carries `e2e_setup` through saves, persists and run logs.
+- **Dread.** `start-faithful {e2e: true, game_mode: "dread"}` starts a Dread
+  run for Ironclad only, on v0.114.0 at ascension 10, played by a net of its
+  own (`e2e::E2E_DREAD_FILE`, a fine-tune of the all-character net on Dread
+  runs; `docs/experiments/2026-12-05-e2e-dread-ironclad.md`). The engine
+  picks a run's student from its character and mode (`e2e::file_for_run`,
+  `build_for_run`); `load_e2e` puts a v0.114.0 net whose header says
+  `game_mode: "dread"` in the Dread slot and any other v0.114.0 net in the
+  Fool's. The worker fetches the Dread file only for such a run (the start
+  body's `game_mode`, or a 424 that names the file). No student plays
+  another character's Dread run or a Blitz run: 400. The launcher offers
+  Dread on v0.113.0 and v0.114.0, and its Watch button in Dread only with
+  Instinct and Ironclad. A hand-played Dread Ironclad run on v0.114.0 can
+  take the same net as its advisor.
 - **Net, on demand.** ~21 MB. The worker fetches `/e2e/<file>` only when a call
   selects the brain (or the engine answers 424 for a restored run, retried
   once): not at boot, not in "Download for offline". The static build copies

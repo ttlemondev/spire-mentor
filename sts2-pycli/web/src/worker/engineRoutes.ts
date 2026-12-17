@@ -87,10 +87,14 @@ export interface WorkbenchLike {
   load_e2e?(bytes: Uint8Array): string;
   set_e2e_error?(reason: string): void;
   has_e2e?(): boolean;
-  /** The Fool's student (GH #1535, a v0.114.0 net): `load_e2e` takes its
+  /** The Fool's student (GH #1535, a v0.115.0 net): `load_e2e` takes its
    *  bytes too. Absent = no Fool net in this host. */
   set_e2e_fool_error?(reason: string): void;
   has_e2e_fool?(): boolean;
+  /** Ironclad's Dread student (a v0.114.0 net stamped `game_mode: dread`):
+   *  `load_e2e` takes its bytes too. Absent = no Dread net in this host. */
+  set_e2e_dread_error?(reason: string): void;
+  has_e2e_dread?(): boolean;
   /** Run logs (M4): the log the last quit wrote (`{filename, text}` JSON or
    *  `"null"`), and a stored log's text parsed into the replay store. */
   /** The oldest run log not yet collected (`{filename, text}` JSON), or
@@ -126,6 +130,9 @@ export interface EngineDeps {
   /** `Workbench.e2e_fool_file()`: the Fool's weights filename, fetched only
    *  for a Fool run; absent / empty = no Fool net in this host. */
   e2eFoolFile?: string;
+  /** `Workbench.e2e_dread_file()`: Ironclad's Dread weights filename,
+   *  fetched only for a Dread Ironclad run; absent / empty = no Dread net. */
+  e2eDreadFile?: string;
   /** Fetch the e2e weights (`/e2e/<file>` in the worker), on demand only. */
   fetchE2e?: (file: string) => Promise<Uint8Array>;
   kv: KvStore;
@@ -314,9 +321,18 @@ function selectsE2e(key: string, body: unknown): boolean {
   return false;
 }
 
-/** Whether `character` is played by the Fool's net (`e2eFoolFile`). */
-function isFool(character: string): boolean {
-  return character.trim().toLowerCase() === "fool";
+/** Which student a run needs: the all-character one, the Fool's, or
+ *  Ironclad's Dread one. */
+type E2eSlot = "all" | "fool" | "dread";
+
+/** The student that plays the run a request body starts: the Fool's net
+ *  for the Fool, the Dread net for Ironclad in Dread (twin of
+ *  `e2e::file_for_run`). */
+function slotOf(body: unknown): E2eSlot {
+  const character = characterOf(body).trim().toLowerCase();
+  const mode = (body as { game_mode?: unknown } | null)?.game_mode;
+  if (mode === "dread" && character === "ironclad") return "dread";
+  return character === "fool" ? "fool" : "all";
 }
 
 function characterOf(body: unknown): string {
@@ -356,7 +372,7 @@ function nameOf(body: unknown): string | null {
 }
 
 export function createEngine(deps: EngineDeps): Engine {
-  const { wb, kv, saveHeader, championFile, fetchChampion, e2eFile, e2eFoolFile, fetchE2e } = deps;
+  const { wb, kv, saveHeader, championFile, fetchChampion, e2eFile, e2eFoolFile, e2eDreadFile, fetchE2e } = deps;
   const now = deps.now ?? isoNow;
 
   /** Make sure `character`'s champion is loaded; never throws — a failure
@@ -381,14 +397,29 @@ export function createEngine(deps: EngineDeps): Engine {
     }
   }
 
-  /** Make sure an e2e student is loaded (the Fool's when `fool`, else the
-   *  all-character one); resolves to whether it is. Never throws — a failure
-   *  is recorded on the engine (the brain's 424 says why) and the next e2e
-   *  call tries again. */
-  async function ensureE2e(fool = false): Promise<boolean> {
-    const file = fool ? e2eFoolFile : e2eFile;
-    const has = fool ? wb.has_e2e_fool : wb.has_e2e;
-    const setError = fool ? wb.set_e2e_fool_error : wb.set_e2e_error;
+  /** The student of the run this page last started, for the calls about
+   *  that run whose body names no character or mode (`run-mode`): `null`
+   *  for a run started another way (resumed, loaded), which asks for the
+   *  all-character net and leaves another student to the 424. */
+  let startedSlot: E2eSlot | null = null;
+
+  /** One student's file, loaded check and error setter. */
+  function e2eSlot(slot: E2eSlot) {
+    if (slot === "fool") {
+      return { file: e2eFoolFile, has: wb.has_e2e_fool, setError: wb.set_e2e_fool_error };
+    }
+    if (slot === "dread") {
+      return { file: e2eDreadFile, has: wb.has_e2e_dread, setError: wb.set_e2e_dread_error };
+    }
+    return { file: e2eFile, has: wb.has_e2e, setError: wb.set_e2e_error };
+  }
+
+  /** Make sure an e2e student is loaded (the all-character one unless
+   *  `slot` names the Fool's or the Dread one); resolves to whether it is.
+   *  Never throws — a failure is recorded on the engine (the brain's 424
+   *  says why) and the next e2e call tries again. */
+  async function ensureE2e(slot: E2eSlot = "all"): Promise<boolean> {
+    const { file, has, setError } = e2eSlot(slot);
     if (!file || !fetchE2e || !wb.load_e2e || !has) return false;
     if (has.call(wb)) return true;
     try {
@@ -403,10 +434,13 @@ export function createEngine(deps: EngineDeps): Engine {
     return has.call(wb);
   }
 
-  /** Whether a 424 asks for the Fool's net (its detail names the file). */
-  function wantsFool(reply: Reply): boolean {
+  /** The student a 424 asks for (its detail names the file). */
+  function wantedSlot(reply: Reply): E2eSlot {
     const d = (reply.body as { detail?: unknown } | null)?.detail;
-    return !!e2eFoolFile && typeof d === "string" && d.includes(e2eFoolFile);
+    if (typeof d !== "string") return "all";
+    if (e2eFoolFile && d.includes(e2eFoolFile)) return "fool";
+    if (e2eDreadFile && d.includes(e2eDreadFile)) return "dread";
+    return "all";
   }
 
   async function persist(): Promise<void> {
@@ -689,21 +723,25 @@ export function createEngine(deps: EngineDeps): Engine {
             ? await resumeIfPersisted(onProgress)
             : null;
         const triedE2e = selectsE2e(key, body);
-        const triedFool = triedE2e && isFool(characterOf(body));
-        if (triedE2e) await ensureE2e(triedFool);
+        const starts = key === "POST /api/live/start-faithful" || key === "POST /api/live/start";
+        const triedSlot = starts || !startedSlot ? slotOf(body) : startedSlot;
+        if (triedE2e) await ensureE2e(triedSlot);
         const sent = REPLACES_RUN.has(key) ? { ...((body as object | null) ?? {}), now: now() } : body;
         const send = () => parseReply(wb.call(m, path, sent == null ? "null" : JSON.stringify(sent)));
         reply = resumed ?? send();
         // An e2e run restored or resumed before its net arrived: fetch it
         // now and ask again, once (not when this call already tried).
-        // A Fool run (its 424 names the Fool's file) gets the Fool's net.
+        // A Fool or Dread run (its 424 names the file) gets its own net.
         if (!resumed && reply.status === NO_E2E_NET) {
-          const fool = wantsFool(reply);
-          const tried = fool ? triedFool : triedE2e && !triedFool;
-          const has = fool ? wb.has_e2e_fool?.() : wb.has_e2e?.();
-          if (!tried && !has && (await ensureE2e(fool))) reply = send();
+          const slot = wantedSlot(reply);
+          const tried = triedE2e && triedSlot === slot;
+          const has = e2eSlot(slot).has?.call(wb);
+          if (!tried && !has && (await ensureE2e(slot))) reply = send();
         }
-        if (REPLACES_RUN.has(key) && reply.status === 200) await storeRunLogs();
+        if (REPLACES_RUN.has(key) && reply.status === 200) {
+          startedSlot = starts ? slotOf(body) : null;
+          await storeRunLogs();
+        }
       } else {
         return detail(501, `not available in the browser build: ${key}`);
       }

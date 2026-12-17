@@ -198,6 +198,20 @@ def test_envconfig_caps_reach_the_rust_env() -> None:
         assert (rs.outcome, rs.cap, rs.steps, rs.rows) == (py.outcome, py.cap, py.steps, py.rows)
 
 
+def test_the_turn_cap_reaches_the_rust_env() -> None:
+    """`max_turn_decisions` (GH #2167) forces the same END_TURNs in both envs."""
+    cfg = E.EnvConfig(max_turn_decisions=1, f9_p=0.0)
+    py = _play(E.E2EEnv(SEED, cfg=cfg), np.random.default_rng(3))
+    rs = _play(RsE2EEnv(SEED, cfg=cfg), np.random.default_rng(3))
+    assert py.counts["forced/turn_cap"] > 0
+    assert (rs.outcome, rs.steps, rs.rows, rs.counts["forced/turn_cap"]) == (
+        py.outcome,
+        py.steps,
+        py.rows,
+        py.counts["forced/turn_cap"],
+    )
+
+
 def test_the_f9_queue_is_bounded_and_drops_are_counted() -> None:
     """At f9_rate 1 every applied action is a hit: each drain holds at most
     `f9_queue_max` runs, and kept plus dropped hits account for every step."""

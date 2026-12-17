@@ -101,7 +101,7 @@ import { cueForUi, type UiCueKind } from "./sound/runCues";
 import { actionCues, steppedActionCues } from "./sound/appSoundCues";
 import RunEnded from "./components/RunEnded";
 import RunLauncher, { type OffCombatBrain } from "./components/RunLauncher";
-import { DREAD_ASCENSION, effectiveGameMode, gameModeBody, type GameMode } from "./dread";
+import { DREAD_ASCENSION, effectiveGameMode, gameModeBody, isDread, type GameMode } from "./dread";
 import { aiReach, blitzLevel, isBlitz } from "./blitz";
 import { ADVISOR_KEY, E2E_CHARACTER, e2eAdvisable, e2eGameVersion, isE2eCharacter, readAdvisorPref } from "./advisor";
 import { generateSeed } from "./seed";
@@ -626,7 +626,8 @@ function AppBody() {
     if (b === "e2e") {
       const who = isE2eCharacter(character) ? character : E2E_CHARACTER;
       if (who !== character) setCharacter(who);
-      setGameVersionPick(e2eGameVersion(who));
+      // In Dread, Ironclad's own Dread student plays, on its build.
+      setGameVersionPick(e2eGameVersion(who, gameMode));
       // Picking the student to watch picks it to advise you, too.
       pickAdvisor("e2e");
     }
@@ -643,7 +644,10 @@ function AppBody() {
   // The live run's advisor, as the engine applies the preference: the e2e
   // student only on a run it can read.
   const liveAdvisable = mode === "play" && !!live
-    && e2eAdvisable(e2eAvailable, live.state.player?.name ?? "", liveGameVersion);
+    && e2eAdvisable(
+      e2eAvailable, live.state.player?.name ?? "", liveGameVersion, "rust",
+      isDread(live.state) ? "dread" : isBlitz(live.state) ? "blitz" : "standard",
+    );
   const liveAdvisor: Advisor = liveAdvisable ? advisor : "search";
   // Read by the hint fetch (a closure the auto-hint effect keeps).
   const liveAdvisorRef = useRef<Advisor>(liveAdvisor);
@@ -676,7 +680,8 @@ function AppBody() {
       if (!brainPickedRef.current && versionBeforeE2eRef.current) setGameVersionPick(versionBeforeE2eRef.current);
     }
   };
-  const e2eVersion = e2eGameVersion(character);
+  // In Dread, Ironclad's default stays on its Dread student's build.
+  const e2eVersion = e2eGameVersion(character, gameMode);
   const e2eVersionOffered = gameVersions.includes(e2eVersion);
   useEffect(() => {
     if (brainPickedRef.current || !e2eAvailable || !e2eVersionOffered || !isE2eCharacter(character)) return;
@@ -2070,7 +2075,11 @@ function AppBody() {
           offCombatBrain === "e2e"
             ? // The engine forces the student's run (v0.111.0, act 1
               // rolled, potion swap on); character, seed + ascension vary.
-              { character: isE2eCharacter(character) ? character : E2E_CHARACTER, seed: runSeed, ascension, e2e: true }
+              // In Dread it is Ironclad's Dread student's run (v0.114.0, A10).
+              {
+                character: isE2eCharacter(character) ? character : E2E_CHARACTER, seed: runSeed, ascension, e2e: true,
+                ...gameModeBody(gameMode),
+              }
             : {
                 character,
                 seed: runSeed,

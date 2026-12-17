@@ -6938,6 +6938,59 @@ fn the_epoch_census_predicts_the_measured_cursor_drifts() {
     clear_locked_cards();
 }
 
+/// v0.115.0 moves two Necrobinder cards between the generated pools
+/// (GH #2197). Death March costs 0 (DeathMarch.cs:30), so a Necrobinder's
+/// Jackpot can roll it (Jackpot.cs:33-37 filters `EnergyCost.Canonical ==
+/// 0`), at its `NecrobinderCardPool` slot. Fear is a Skill (Fear.cs:22), so
+/// it leaves the Attacks Splash offers another character (Splash.cs:30-32).
+/// v0.114.0 keeps both pools.
+#[test]
+fn death_march_joins_jackpot_and_fear_leaves_splash_on_v0115() {
+    use sts2_core::potions::CharacterId;
+    use sts2_core::GameVersion;
+
+    crate::unlocks::clear_locked_cards();
+    let state_for = |c: CharacterId, version: GameVersion| CombatState {
+        game_version: version,
+        player: sts2_core::PlayerCombatState {
+            character: Some(c),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let jackpot = |version: GameVersion| -> Vec<CardId> {
+        super::jackpot::jackpot_pool(&state_for(CharacterId::Necrobinder, version))
+            .iter()
+            .map(|s| s.id)
+            .collect()
+    };
+    let old = jackpot(GameVersion::V0_114_0);
+    let new = jackpot(GameVersion::V0_115_0);
+    assert!(!old.contains(&CardId::DeathMarch));
+    assert!(new.contains(&CardId::DeathMarch));
+    let without: Vec<CardId> = new
+        .iter()
+        .copied()
+        .filter(|id| *id != CardId::DeathMarch)
+        .collect();
+    assert_eq!(without, old, "nothing else moves, and the order is kept");
+    assert!(
+        super::jackpot::jackpot_pool(&state_for(CharacterId::Necrobinder, GameVersion::V0_115_0))
+            .iter()
+            .all(|s| s.cost == 0),
+        "the pool holds the build's values"
+    );
+
+    let splash = |version: GameVersion| {
+        super::helpers::cross_character_attack_pool(&state_for(CharacterId::Ironclad, version))
+    };
+    let old = splash(GameVersion::V0_114_0);
+    let new = splash(GameVersion::V0_115_0);
+    assert!(old.contains(&CardId::Fear));
+    assert!(!new.contains(&CardId::Fear));
+    assert!(new.contains(&CardId::Sow) && new.contains(&CardId::DeathMarch));
+}
+
 /// GH #2062: Jackpot, Jack of All Trades / Largesse and Splash take their
 /// pools from `GetUnlockedCards`, so an unrevealed epoch's cards never reach
 /// them (Jackpot.cs:33, JackOfAllTrades.cs:31, Splash.cs:28). The Ironclad,
@@ -7651,5 +7704,34 @@ fn coop_splash_includes_the_fool_pool_from_v0113() {
         want.truncate(3);
         let got = super::helpers::distinct_cross_character_attack_ids(&mut state, 3);
         assert_eq!(got.to_vec(), want, "{version:?}");
+    }
+}
+
+/// Splash offers `c.Type == CardType.Attack` (Splash.cs:31) by the build's
+/// type: v0.115.0 made Necrobinder's Fear and The Fool's Steady Cadence
+/// Skills, so they leave its pool there (GH #2197).
+#[test]
+fn splash_pool_reads_the_builds_card_type() {
+    use sts2_core::potions::CharacterId;
+    use sts2_core::GameVersion;
+    crate::cards::dispatch::ensure_installed();
+    crate::unlocks::clear_locked_cards();
+    for (version, offered) in [
+        (GameVersion::V0_114_0, true),
+        (GameVersion::V0_115_0, false),
+    ] {
+        let mut state = sts2_core::CombatState {
+            game_version: version,
+            ..sts2_core::CombatState::default()
+        };
+        state.player.character = Some(CharacterId::Ironclad);
+        let pool = super::helpers::cross_character_attack_pool(&state);
+        assert!(pool.contains(&sts2_core::cards::CardId::Sow), "{version:?}");
+        for id in [
+            sts2_core::cards::CardId::Fear,
+            sts2_core::cards::CardId::SteadyCadence,
+        ] {
+            assert_eq!(pool.contains(&id), offered, "{version:?} {id:?}");
+        }
     }
 }

@@ -1128,6 +1128,19 @@ fn fabricator_spawn_bot(
     owner: CreatureUid,
     pool: &[sts2_core::MonsterKind],
 ) {
+    // v0.115.0 `Fabricator.SpawnBot` (Fabricator.cs:112): a Fabricator that
+    // died during its own move (Thorns on FABRICATING_STRIKE) spawns nothing,
+    // and draws no `MonsterAi` pick. Earlier builds had no such test.
+    //
+    // [decompiled C# omitted — see the cited path]
+    if state.game_version >= sts2_core::GameVersion::V0_115_0
+        && state
+            .creatures
+            .iter()
+            .any(|c| c.id == owner.0 && c.current_hp <= 0)
+    {
+        return;
+    }
     let last_code = state
         .creatures
         .iter()
@@ -4024,6 +4037,42 @@ mod tests {
             mv.intents.as_slice(),
             &[Intent::Attack { damage: 6 }, Intent::Defend { block: 5 }],
         );
+    }
+
+    /// v0.115.0 `Fabricator.SpawnBot` (Fabricator.cs:112) adds
+    /// `!base.Creature.IsDead`: a Fabricator killed by its own
+    /// FABRICATING_STRIKE (Thorns) spawns no bot and draws no `MonsterAi`
+    /// pick. v0.114.0 still spawned.
+    #[test]
+    fn a_dead_fabricator_spawns_no_bot_on_v0115() {
+        use sts2_core::{GameVersion, MonsterKind};
+        for (version, bots) in [(GameVersion::V0_115_0, 0), (GameVersion::V0_114_0, 1)] {
+            let mut state = CombatState {
+                game_version: version,
+                ..CombatState::default()
+            };
+            let owner = state.spawn_enemy(MonsterKind::Fabricator);
+            let rng_before = state.run_rng.monster_ai.clone();
+            for c in &mut state.creatures {
+                c.current_hp = 0;
+            }
+            fabricator_fabricating_strike_effect(&mut state, owner);
+            assert_eq!(state.creatures.len() - 1, bots, "{version:?}");
+            assert_eq!(
+                state.run_rng.monster_ai == rng_before,
+                bots == 0,
+                "{version:?}: the pick is drawn only when a bot spawns"
+            );
+
+            // A living Fabricator spawns on both builds.
+            let mut alive = CombatState {
+                game_version: version,
+                ..CombatState::default()
+            };
+            let owner = alive.spawn_enemy(MonsterKind::Fabricator);
+            fabricator_fabricating_strike_effect(&mut alive, owner);
+            assert_eq!(alive.creatures.len(), 2, "{version:?}: alive");
+        }
     }
 
     #[test]

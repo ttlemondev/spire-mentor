@@ -34,13 +34,20 @@ stages=(
   "e2e-phone|cd sts2-pycli && just e2e-phone"
 )
 
+# Each stage looks again for an idle GPU (scripts/gate-gpu.sh): the run takes
+# hours, and a card can be taken or freed meanwhile. The line here is for the
+# console; a stage's own line is at the top of its log.
+# shellcheck source=scripts/gate-gpu.sh
+. scripts/gate-gpu.sh
+(gate_pick_gpu)
+
 start=$SECONDS
 failed=()
 for s in "${stages[@]}"; do
   name=${s%%|*}
   cmd=${s#*|}
   t=$SECONDS
-  if (bash -c "$cmd") >"$logs/full-$name.log" 2>&1; then
+  if (gate_pick_gpu; bash -c "$cmd") >"$logs/full-$name.log" 2>&1; then
     echo "gate-full: $name passed ($((SECONDS - t)) s)"
   else
     echo "gate-full: $name FAILED ($((SECONDS - t)) s)"

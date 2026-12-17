@@ -12,6 +12,7 @@ use std::collections::HashMap;
 const TSV: &str = include_str!("../data/vocab_v0111.tsv");
 const TSV_V0113: &str = include_str!("../data/vocab_v0113.tsv");
 const TSV_V0114: &str = include_str!("../data/vocab_v0114.tsv");
+const TSV_V0115: &str = include_str!("../data/vocab_v0115.tsv");
 
 /// A registry block of the table (`REGISTRIES`, in block order).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -176,7 +177,7 @@ impl Vocab {
 #[must_use]
 pub fn load() -> &'static Vocab {
     static V: crate::build::PerBuild<Vocab> = crate::build::PerBuild::new();
-    V.get(|| Vocab::parse(crate::build::pick(TSV, TSV_V0113, TSV_V0114)))
+    V.get(|| Vocab::parse(crate::build::pick(TSV, TSV_V0113, TSV_V0114, TSV_V0115)))
 }
 
 #[cfg(test)]
@@ -211,6 +212,8 @@ mod tests {
             assert!(new.len() > old.len());
             assert_eq!(new[..old.len()], old[..]);
         }
+        // v0.115.0 adds no name: its table is v0.114.0's rows.
+        assert_eq!(rows(TSV_V0115), rows(TSV_V0114));
         let _b = crate::build::Scope::enter(sts2_core::GameVersion::V0_114_0);
         let v = load();
         assert_eq!(v.id(Reg::Card, Some("OPTIMISM")), 2136);

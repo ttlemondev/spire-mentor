@@ -60,7 +60,13 @@ pub const ENGINE_WIKI_VERSION: &str = "v0.107.1";
 /// `workbench.localization.engine_wiki_version`.
 #[must_use]
 pub const fn engine_wiki_version(version: GameVersion) -> &'static str {
-    version.as_str()
+    match version {
+        GameVersion::V0_107_1 => ENGINE_WIKI_VERSION,
+        GameVersion::V0_111_0 => "v0.111.0",
+        GameVersion::V0_113_0 => "v0.113.0",
+        GameVersion::V0_114_0 => "v0.114.0",
+        GameVersion::V0_115_0 => "v0.115.0",
+    }
 }
 
 /// A flat `{"KEY.field": "string"}` localization dump.

@@ -119,6 +119,7 @@ fn card_types_rarities_and_costs_match_the_decomp_in_every_build() {
         // `V0_113_0` plays v0.113.1, which replaced v0.113.0 on Steam.
         ("v0.113.1", GameVersion::V0_113_0),
         ("v0.114.0", GameVersion::V0_114_0),
+        ("v0.115.0", GameVersion::V0_115_0),
     ];
     let mut checked_any = false;
     let mut mismatches = Vec::new();

@@ -1,4 +1,4 @@
-"""v0.113.0 Blitz mode on the Rust engine (GH #1347), through the workbench
+"""Blitz mode on the Rust engine (GH #1347; v0.113.0 and later builds), through the workbench
 Rust backend in the C# host's dialect, with no oracle process.
 
 The lockstep (``run_parity.py --game-mode blitz``) is what compares the two
@@ -20,8 +20,13 @@ pytest.importorskip("sts2_rs", reason="the rust backend requires the sts2_rs ext
 from run_parity import enumerate_choices
 from workbench.backends.rust_game import RustGame
 
-HAS_BLITZ = sts2_client.GAME_VERSION == "v0.113.0"
-pytestmark = pytest.mark.skipif(not HAS_BLITZ, reason="GameMode.Blitz exists from v0.113.0")
+#: The builds with GameMode.Blitz: it exists from v0.113.0, and the run
+#: runs on the suite's build (``--game-version`` / ``STS2_GAME_VERSION``).
+BLITZ_BUILDS = ("v0.113.0", "v0.114.0", "v0.115.0")
+BUILD = sts2_client.GAME_VERSION
+pytestmark = pytest.mark.skipif(
+    BUILD not in BLITZ_BUILDS, reason="GameMode.Blitz exists from v0.113.0"
+)
 
 LINE = ["Monster", "Monster", "Shop", "Elite", "Treasure", "RestSite"]
 CURSED_KINDS = {
@@ -35,7 +40,7 @@ CURSED_KINDS = {
 
 
 def _start(seed: str = "BLITZ1", character: str = "Ironclad", ascension: int = 0) -> RustGame:
-    g = RustGame(target_convention="csharp", game_version="v0.113.0")
+    g = RustGame(target_convention="csharp", game_version=BUILD)
     state = g.start(
         character=character,
         seed=seed,
@@ -82,12 +87,12 @@ def test_the_engine_refuses_a_blitz_level_above_five_and_older_builds():
 
     with pytest.raises(ValueError, match=r"Blitz level 0\.\.=5"):
         sts2_rs.RunManager(
-            string_seed="X", game_version="v0.113.0", game_mode="blitz", ascension_level=6
+            string_seed="X", game_version=BUILD, game_mode="blitz", ascension_level=6
         )
     with pytest.raises(ValueError, match=r"needs game_version v0\.113\.0"):
         sts2_rs.RunManager(string_seed="X", game_version="v0.111.0", game_mode="blitz")
     rm = sts2_rs.RunManager(
-        string_seed="X", game_version="v0.113.0", game_mode="blitz", ascension_level=5
+        string_seed="X", game_version=BUILD, game_mode="blitz", ascension_level=5
     )
     assert (rm.game_mode, rm.ascension_level) == ("blitz", 5)
 

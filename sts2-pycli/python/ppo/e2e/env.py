@@ -122,6 +122,7 @@ R_FLOOR = 0.002
 
 MAX_FIGHT_TURNS = C.MAX_FIGHT_TURNS  # 100
 MAX_FIGHT_DECISIONS = C.MAX_FIGHT_DECISIONS  # 1,000
+MAX_TURN_DECISIONS = C.MAX_TURN_DECISIONS  # 50: then END_TURN is forced (GH #2167)
 MAX_RUN_DECISIONS = C.MAX_RUN_DECISIONS  # 6,000
 # All steps, forced ones included. Not a plan cap: a backstop for a forced-step loop the
 # stored-decision caps cannot see. Invincible random play takes ~8,000 steps per run.
@@ -1034,6 +1035,9 @@ class _Fight:
     round: int = 0
     rows: int = 0
     steps: int = 0
+    # Stored rows in round `turn_round` (`max_turn_decisions`).
+    turn_round: int = 0
+    turn_rows: int = 0
 
 
 def run_fingerprint(rm: Any) -> str:
@@ -1070,6 +1074,7 @@ def run_fingerprint(rm: Any) -> str:
 class EnvConfig:
     max_fight_turns: int = MAX_FIGHT_TURNS
     max_fight_decisions: int = MAX_FIGHT_DECISIONS
+    max_turn_decisions: int = MAX_TURN_DECISIONS
     max_run_decisions: int = MAX_RUN_DECISIONS
     max_run_steps: int = MAX_RUN_STEPS
     f9_p: float = F9_P
@@ -1332,6 +1337,15 @@ class E2EEnv:
                 self._combat_apply(_combat_to_rm(legal[members[0][0]]))
                 continue
             check_caps(len(legal), len(members), dtype_name(cc.dtype), self.counts)
+            if f.turn_round != rnd:
+                f.turn_round, f.turn_rows = rnd, 0
+            if f.turn_rows >= cfg.max_turn_decisions:
+                end = next((a for a in legal if a.get("action") == "end_turn"), None)
+                if end is not None:
+                    # A legal infinite turn (GH #2167): end it, keep the fight.
+                    self.counts["forced/turn_cap"] += 1
+                    self._combat_apply(_combat_to_rm(end))
+                    continue
             if f.rows >= cfg.max_fight_decisions:
                 return self._cap("fight_decisions")
             if self.rows >= cfg.max_run_decisions:
@@ -1363,6 +1377,7 @@ class E2EEnv:
                 fight_row=f.rows,
             )
             f.rows += 1
+            f.turn_rows += 1
             return d
 
     def _combat_apply(self, run_action: dict[str, Any]) -> None:

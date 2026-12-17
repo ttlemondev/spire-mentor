@@ -277,6 +277,11 @@ pub enum RunAction {
     /// `TransformDeckCard` fan-out). Phase-agnostic like [`Self::RemoveDeckCard`].
     /// Bead `sts2-rs-gorge-select`.
     GrantDeckCard { idx: usize },
+    /// Crystal Sphere (GH #2135): divine at cell `(x, y)` with the Big tool
+    /// (`big`, a 3x3 block) or the Small one. Offered for every fogged cell
+    /// while [`crate::runstate::RunState::pending_crystal_sphere`] is set;
+    /// either tool costs one divination. Phase-agnostic.
+    CrystalSphereClick { x: u8, y: u8, big: bool },
     /// Shop, Blitz merchant (GH #1347): take ware `idx` of
     /// [`RunManager::blitz_shop`] (0-based, in inventory order). Free; spends
     /// one of the merchant's picks once the ware's effect completes. A ware
@@ -656,6 +661,16 @@ pub struct ContentCallbacks {
     /// the last act). Returns whether the room had one.
     pub blitz_room_potion:
         Option<fn(rs: &mut RunState, room_type: crate::runstate::RoomType) -> bool>,
+    /// Crystal Sphere (GH #2135): the fogged cells of the pending divination
+    /// ([`crate::runstate::RunState::pending_crystal_sphere`]), in the
+    /// screen's order (rows top to bottom, cells left to right).
+    pub crystal_sphere_hidden_cells: Option<fn(rs: &RunState) -> Vec<(u8, u8)>>,
+    /// Crystal Sphere: one click on the pending divination. `None` when the
+    /// click is refused (no divination, off the grid, or a clear cell);
+    /// otherwise whether that was the last divination, in which case the
+    /// rewards are offered and the event is closed.
+    pub crystal_sphere_click:
+        Option<fn(rs: &mut RunState, x: u8, y: u8, big: bool) -> Option<bool>>,
 }
 
 impl core::fmt::Debug for ContentCallbacks {
@@ -748,6 +763,11 @@ impl core::fmt::Debug for ContentCallbacks {
                 &self.blitz_merchant_after_pick.is_some(),
             )
             .field("blitz_room_potion", &self.blitz_room_potion.is_some())
+            .field(
+                "crystal_sphere_hidden_cells",
+                &self.crystal_sphere_hidden_cells.is_some(),
+            )
+            .field("crystal_sphere_click", &self.crystal_sphere_click.is_some())
             .finish()
     }
 }
@@ -937,6 +957,12 @@ pub struct RunManager {
     /// the screen, unclaimed. The screen waits ([`Phase::Rewards`]) until the
     /// removal resolves or is cancelled.
     reward_removal: Option<RewardScreenEntry>,
+    /// The card reward taken off the reward screen whose pick is open, on a
+    /// [`crate::runstate::RunState::card_reward_skip_returns`] run (GH
+    /// #2139): a skip puts it back on the screen under its index.
+    reward_card_open: Option<RewardScreenEntry>,
+    /// The Architect's epilogue is open (GH #2140): its Proceed wins the run.
+    architect_epilogue_open: bool,
 }
 
 /// One reward still on the open reward screen ([`RunManager::reward_screen`]).
@@ -1323,6 +1349,8 @@ impl RunManager {
             outer_reward_screens: Vec::new(),
             reward_screen_must_take: false,
             reward_removal: None,
+            reward_card_open: None,
+            architect_epilogue_open: false,
         }
     }
 
@@ -1949,6 +1977,7 @@ impl RunManager {
     /// Reconstruction surface, never call on a recorded or parity-pinned run.
     pub fn debug_clear_pending_choices(&mut self) {
         self.reward_removal = None;
+        self.reward_card_open = None;
         let rs = &mut self.run_state;
         rs.pending_rewards.clear();
         rs.relic_rewards.clear();
@@ -2014,6 +2043,7 @@ impl RunManager {
     pub fn debug_open_reward_screen(&mut self, rewards: Vec<crate::runstate::ScreenReward>) {
         self.reward_screen_must_take = false;
         self.reward_removal = None;
+        self.reward_card_open = None;
         self.reward_screen = Some(
             rewards
                 .into_iter()
@@ -2134,6 +2164,7 @@ impl RunManager {
         if self.deck_pick_pending()
             || self.blitz_pick.is_some()
             || !self.run_state.pending_card_grants.is_empty()
+            || self.run_state.pending_crystal_sphere.is_some()
             || !self.run_state.pending_potion_swaps.is_empty()
             || self.run_state.pending_choice.is_some()
         {
@@ -2285,6 +2316,20 @@ impl RunManager {
     /// [`Self::get_available_actions`] without the Blitz pick's cancel.
     fn phase_available_actions(&self) -> Vec<RunAction> {
         use crate::runstate::RestSiteOption;
+        // A Crystal Sphere divination in play (GH #2135): both tools on every
+        // fogged cell.
+        if self.run_state.pending_crystal_sphere.is_some() {
+            return self
+                .callbacks
+                .crystal_sphere_hidden_cells
+                .map(|f| f(&self.run_state))
+                .unwrap_or_default()
+                .into_iter()
+                .flat_map(|(x, y)| {
+                    [true, false].map(|big| RunAction::CrystalSphereClick { x, y, big })
+                })
+                .collect();
+        }
         // A pick-N deck select on a `deck_select_screens` run (GH #1621): one
         // pick per card still offered, then Cook's cancel while nothing is
         // picked (GH #1619).
@@ -3030,6 +3075,10 @@ impl RunManager {
         if let RunAction::GrantDeckCard { idx } = action {
             return self.do_grant_deck_card_at(idx);
         }
+        // Phase-agnostic: a Crystal Sphere click (GH #2135).
+        if let RunAction::CrystalSphereClick { x, y, big } = action {
+            return self.do_crystal_sphere_click(x, y, big);
+        }
         // Phase-agnostic: resolve a pending full-belt potion-reward swap
         // (GH #252).
         if let RunAction::PotionSwap { discard_slot } = action {
@@ -3121,7 +3170,16 @@ impl RunManager {
                 self.phase = Phase::MapChoice;
                 ActionResult::Advanced
             }
-            (Phase::Event, RunAction::EventChoice { idx }) => self.do_event_choice(idx),
+            (Phase::Event, RunAction::EventChoice { idx }) => {
+                let result = self.do_event_choice(idx);
+                if self.architect_epilogue_open
+                    && result == ActionResult::Advanced
+                    && self.run_state.current_event.is_none()
+                {
+                    self.stamp_run_won();
+                }
+                result
+            }
             (Phase::Treasure, RunAction::CollectTreasure) => {
                 // Open the chest. `enter_treasure` queued the relic via
                 // `offer_relic_rewards`; surface it on the standard relic-reward
@@ -3328,8 +3386,15 @@ impl RunManager {
         {
             self.run_state.tick_dowsing_quests_v0111();
         }
+        // An event room binds its event before `AfterRoomEntered`, as C#
+        // pulls and begins it (GH #2148).
+        let bind = if resolved == crate::runstate::RoomType::Event {
+            self.callbacks.bind_pending_event
+        } else {
+            None
+        };
         self.run_state
-            .enter_room(crate::runstate::Room::at(coord, point_type, resolved));
+            .enter_room_then_hook(crate::runstate::Room::at(coord, point_type, resolved), bind);
         // Dispatch by resolved room type.
         match resolved {
             crate::runstate::RoomType::Monster
@@ -5125,8 +5190,27 @@ impl RunManager {
                 self.card_reward_options.clear();
             }
             Some(_) => return ActionResult::InvalidForPhase,
-            None => self.card_reward_options.clear(),
+            None => {
+                // GH #2139: the skipped reward goes back on the screen, with
+                // the cards it shows now (a Driftwood reroll's).
+                if let Some(mut entry) = self.reward_card_open.take() {
+                    if let crate::runstate::ScreenReward::Card(r) = &mut entry.reward {
+                        r.options.clone_from(&self.card_reward_options);
+                        r.upgraded.clone_from(&self.card_reward_upgraded);
+                        r.enchantments.clone_from(&self.card_reward_enchantments);
+                        r.reroll.clone_from(&self.card_reward_reroll);
+                    }
+                    let screen = self.reward_screen.get_or_insert_with(Vec::new);
+                    let pos = screen
+                        .iter()
+                        .position(|e| e.index > entry.index)
+                        .unwrap_or(screen.len());
+                    screen.insert(pos, entry);
+                }
+                self.card_reward_options.clear();
+            }
         }
+        self.reward_card_open = None;
         // A resolved choose screen (HeftyTablet / LeadPaperweight) appends
         // its deferred cards now — after the chosen card, on pick AND skip —
         // matching C#'s post-select `CardPileCmd.Add([chosen?, Injury], Deck)`.
@@ -5448,6 +5532,7 @@ impl RunManager {
             return false;
         }
         let queued = !self.run_state.relic_rewards.is_empty()
+            || !self.run_state.pending_reward_set.is_empty()
             || self.run_state.pending_rewards.iter().any(|r| match r {
                 Reward::Card(_) => true,
                 Reward::Potion(p) => !p.direct,
@@ -5456,7 +5541,9 @@ impl RunManager {
         if !queued {
             return false;
         }
-        let mut items: Vec<ScreenReward> = Vec::new();
+        // An event's own populated, ordered set (the Crystal Sphere): its
+        // order among equal kinds survives the stable sort below.
+        let mut items: Vec<ScreenReward> = std::mem::take(&mut self.run_state.pending_reward_set);
         let mut i = 0;
         while i < self.run_state.pending_rewards.len() {
             match &self.run_state.pending_rewards[i] {
@@ -5568,6 +5655,14 @@ impl RunManager {
             ScreenReward::Card(reward) => {
                 // `CardReward.OnSelect` opens its pick; a pick or a skip
                 // comes back to the screen (`advance_after_card_reward`).
+                // A skipped one stays on it where the game keeps it.
+                self.reward_card_open =
+                    self.run_state
+                        .card_reward_skip_returns
+                        .then(|| RewardScreenEntry {
+                            index: entry.index,
+                            reward: ScreenReward::Card(reward.clone()),
+                        });
                 self.card_reward_options = reward.options;
                 self.card_reward_upgraded = reward.upgraded;
                 self.card_reward_enchantments = reward.enchantments;
@@ -7795,6 +7890,29 @@ impl RunManager {
         ActionResult::Advanced
     }
 
+    /// One Crystal Sphere click (GH #2135). The last divination offers the
+    /// rewards and closes the event, which then routes as any finished
+    /// event does.
+    fn do_crystal_sphere_click(&mut self, x: u8, y: u8, big: bool) -> ActionResult {
+        let Some(click) = self.callbacks.crystal_sphere_click else {
+            return ActionResult::InvalidForPhase;
+        };
+        if self.run_state.pending_crystal_sphere.is_none() {
+            return ActionResult::InvalidForPhase;
+        }
+        match click(&mut self.run_state, x, y, big) {
+            None => ActionResult::InvalidForPhase,
+            Some(false) => ActionResult::Advanced,
+            Some(true) => {
+                if self.run_state.current_event.is_some() {
+                    self.route_mid_event_rewards()
+                } else {
+                    self.route_after_event_rewards()
+                }
+            }
+        }
+    }
+
     fn do_event_choice(&mut self, idx: usize) -> ActionResult {
         // Bead `sts2-rs-26qg3`: snapshot the current map coord BEFORE the
         // event resolver runs so we can re-write `current_room` with a
@@ -8389,8 +8507,27 @@ impl RunManager {
         true
     }
 
+    /// Win the run as the final boss's resolved rewards do (The Architect's
+    /// epilogue first on an `architect_epilogue` run).
+    ///
+    /// Reconstruction surface, never call on a recorded or parity-pinned run.
+    pub fn debug_win_run(&mut self) {
+        self.stamp_run_won();
+    }
+
     /// Stamp the run as won (the final boss's reward set has resolved).
+    /// On an [`crate::runstate::RunState::architect_epilogue`] run The
+    /// Architect speaks first (GH #2140): its event opens, and its Proceed
+    /// comes back here.
     fn stamp_run_won(&mut self) {
+        if self.run_state.architect_epilogue && !self.architect_epilogue_open {
+            self.architect_epilogue_open = true;
+            self.run_state
+                .bind_event(crate::events::EventId::TheArchitect);
+            self.combat = None;
+            self.phase = Phase::Event;
+            return;
+        }
         self.run_state.is_over = true;
         self.run_state.player_won = true;
         self.phase = Phase::RunOver;

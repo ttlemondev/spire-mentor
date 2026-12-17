@@ -180,6 +180,7 @@ def test_reward_and_cap_constants_match_prereg_and_the_schema() -> None:
     assert (E.R_WIN, E.R_BOSS, E.R_FLOOR) == (1.0, 0.05, 0.002)
     assert (E.MAX_FIGHT_TURNS, E.MAX_FIGHT_DECISIONS, E.MAX_RUN_DECISIONS) == (100, 1000, 6000)
     assert E.MAX_FIGHT_TURNS == C.MAX_FIGHT_TURNS and E.MAX_RUN_DECISIONS == C.MAX_RUN_DECISIONS
+    assert E.MAX_TURN_DECISIONS == C.MAX_TURN_DECISIONS == 50  # the mod's ActionCapPerTurn
 
 
 # ── T6: dedupe ───────────────────────────────────────────────────────────────
@@ -561,6 +562,26 @@ def test_caps_end_the_segment_as_a_loss(cfg: EnvConfig, cap: str) -> None:
         assert max(d.fight_row for d in rows if d.kind == "combat") == 2
     if cap == "steps":
         assert t.steps == 20
+
+
+def test_the_turn_cap_ends_the_turn_and_keeps_the_fight() -> None:
+    """GH #2167: past `max_turn_decisions` rows in one turn the env plays END_TURN in
+    place of the next row that offers it; the fight goes on, nothing is capped."""
+    cap = 2
+    rows, t = play(E2EEnv(SMOKE + 3, cfg=EnvConfig(max_turn_decisions=cap)), random_actor(1))
+    assert t.counts["forced/turn_cap"] > 0
+    assert not any(k.startswith("cap/") for k in t.counts)
+    _check_stream(rows, t)
+    turns: dict[tuple[int, int], list[E2EDecision]] = {}
+    for d in rows:
+        if d.kind == "combat":
+            turns.setdefault((d.fight, d.turn), []).append(d)
+    assert max(len(v) for v in turns.values()) >= cap  # the cap was reached
+    for v in turns.values():
+        # A row past the cap is one the env could not end the turn from.
+        assert all(all(a.get("action") != "end_turn" for a in d.actions) for d in v[cap:]), [
+            d.actions for d in v
+        ]
 
 
 # ── auto-advance, units, determinism ─────────────────────────────────────────

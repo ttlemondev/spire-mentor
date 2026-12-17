@@ -237,3 +237,37 @@ fn rolling_boulder_kills_each_enemy_before_it_reaches_the_next() {
         );
     }
 }
+
+/// Fiend Fire's hits after its exhausts went to the enemy at a 4-bit
+/// `enemy_uids` index. `enemy_uids` keeps the dead, so in a fight that
+/// spawns (Fabricator's bots) a later spawn sits past index 15 and the
+/// hits landed on nobody (parity Ironclad v0.114.0 whole run 3337, act3
+/// combat@727: C# killed the new Stabbot, Rust left it at 22).
+#[test]
+fn fiend_fire_hits_a_target_past_the_fifteenth_enemy_slot() {
+    for v in BOTH {
+        let mut s = fresh(v, 80);
+        for _ in 0..16 {
+            add_enemy(&mut s, 0);
+        }
+        let target = add_enemy(&mut s, 40);
+        for _ in 0..3 {
+            let c = new_card(&mut s, CardId::StrikeIronclad);
+            s.player.hand.push(c);
+        }
+        let ff = new_card(&mut s, CardId::FiendFire);
+        s.player.hand.push(ff);
+        let r = sts2_core::apply(
+            &mut s,
+            Action::PlayCard {
+                hand_index: 3,
+                target: Some(16),
+            },
+        );
+        assert!(!matches!(r, StepResult::InvalidTarget), "{v:?}");
+        let hp = sts2_core::creature_by_id(&s.creatures, target.0)
+            .expect("t")
+            .current_hp;
+        assert_eq!(hp, 40 - 3 * 7, "{v:?}: three hits of 7");
+    }
+}

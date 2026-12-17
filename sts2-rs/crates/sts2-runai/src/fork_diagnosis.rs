@@ -327,6 +327,7 @@ fn base_spec(seed: i32, arm: ForkArm) -> CellSpec {
         livelock_stall_limit: DEFAULT_LIVELOCK_STALL_LIMIT,
         act1: FORK_ACT1,
         game_version: FORK_GAME_VERSION,
+        game_mode: sts2_core::GameMode::Standard,
         audit: false,
         ablate: None,
     }

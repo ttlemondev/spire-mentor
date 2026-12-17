@@ -200,6 +200,13 @@ class OptionResult:
     truncated_reason: str = ""
     state_delta: dict[str, Any] = field(default_factory=dict)
     error: str | None = None
+    #: Values the game put into an option's title or description that the host
+    #: could not also send as data (``title_vars`` / ``description_vars`` say
+    #: ``unresolved``), on any page this drive showed, as
+    #: ``<text_key>.<title|description>:<variable>``. The Spire Bench view
+    #: contract forbids a fact that is only in text, so its gate requires this
+    #: to be empty. Not part of ``failed``: the world did nothing wrong.
+    text_only_vars: list[str] = field(default_factory=list)
 
     @property
     def failed(self) -> bool:
@@ -258,6 +265,25 @@ def _delta(before: dict[str, Any], after: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
+def text_only_vars(state: dict[str, Any]) -> list[str]:
+    """The option variables of an event page that are in its text only."""
+    found = []
+    if state.get("decision") != "event_choice":
+        return found
+    for option in state.get("options") or []:
+        for part in ("title", "description"):
+            for name, value in (option.get(f"{part}_vars") or {}).items():
+                if isinstance(value, dict) and value.get("unresolved"):
+                    found.append(f"{option.get('text_key')}.{part}:{name}")
+    return found
+
+
+def _note_text_vars(res: OptionResult, state: dict[str, Any]) -> None:
+    for site in text_only_vars(state):
+        if site not in res.text_only_vars:
+            res.text_only_vars.append(site)
+
+
 def _options(state: dict[str, Any]) -> list[dict[str, Any]]:
     if state.get("decision") != "event_choice":
         return []
@@ -299,6 +325,7 @@ def _drive(
                 res.entry_failed = f"enter_room: {entered.get('message')}"
                 return res, []
             opts = _options(entered)
+            _note_text_vars(res, entered)
             _measure(game, res, entry_baseline)
             if not opts:
                 why = f"presented no options on entry (decision={entered.get('decision')!r})"
@@ -344,6 +371,7 @@ def _drive(
             return res, []
 
         res.state_delta = _delta(before, _snapshot(state))
+        _note_text_vars(res, state)
         _measure(game, res, baseline_errors)
         return res, _options(state)
     except Exception as exc:  # harness trouble, not a world failure

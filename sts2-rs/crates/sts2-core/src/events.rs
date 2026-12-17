@@ -821,6 +821,11 @@ pub struct MultiPageEventState {
     /// manager moves it onto the shop page
     /// (`RunManager::open_fake_merchant_if_bound`) on the event's first page.
     pub fake_merchant: Option<crate::shop::ShopInventory>,
+    /// The first page's options as the event built them on entry, before
+    /// `AfterRoomEntered` (C# `BeginEvent` → `SetEventState`, GH #2148).
+    /// Served until the first choice clears it; `None` builds the options
+    /// from the live state.
+    pub entry_options: Option<Vec<EventOptionInfo>>,
 }
 
 // ── EventEffect ────────────────────────────────────────────────────────

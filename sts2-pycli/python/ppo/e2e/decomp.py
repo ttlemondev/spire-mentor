@@ -24,7 +24,12 @@ from . import vocab as V
 
 # The decompilation of each lane build: the v0.113.0 engine follows the v0.113.1
 # hotfix (GH #1535).
-DECOMPS = {"v0.111.0": "v0.111.0", "v0.113.0": "v0.113.1", "v0.114.0": "v0.114.0"}
+DECOMPS = {
+    "v0.111.0": "v0.111.0",
+    "v0.113.0": "v0.113.1",
+    "v0.114.0": "v0.114.0",
+    "v0.115.0": "v0.115.0",
+}
 DECOMP_VERSION = DECOMPS[_build.GAME_VERSION]
 
 # kind -> the last part of the decomp's model namespace: its classes sit in

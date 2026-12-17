@@ -7,7 +7,8 @@
 //! event afterwards (`RunManager::bind_pending_event` → `begin_event` →
 //! `RunState::enter_event_room`) entered it a second time. Every driver
 //! that binds (full_run, PPO, the sts2-py agents, the workbench) saw room-entry
-//! relics fire twice on every event room.
+//! relics fire twice on every event room. Since GH #2148 the move binds the
+//! event itself, before the hook, and a later bind is a no-op.
 
 use sts2_core::map::MapPointType;
 use sts2_core::potions::CharacterId;
@@ -52,9 +53,13 @@ fn first_event_entry(seed: i32, version: GameVersion) -> Option<EventEntry> {
         let mut probe = rm.clone();
         let before_move = (probe.run_state.gold, probe.run_state.current_hp);
         probe.take_action(action);
-        if probe.phase() != Phase::Event || probe.run_state.current_event.is_some() {
+        if probe.phase() != Phase::Event {
             continue;
         }
+        assert!(
+            probe.run_state.current_event.is_some(),
+            "seed {seed}: the move binds the event"
+        );
         let after_move = (probe.run_state.gold, probe.run_state.current_hp);
         probe.bind_pending_event();
         assert!(

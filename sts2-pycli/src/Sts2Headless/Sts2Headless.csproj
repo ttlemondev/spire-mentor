@@ -43,10 +43,11 @@
     <OutputPath>bin\$(GameVersion)\$(Configuration)\</OutputPath>
     <IntermediateOutputPath>obj\$(GameVersion)\$(Configuration)\</IntermediateOutputPath>
     <!-- GAME_V0111 = "the v0.111.0 API or later"; GAME_V0113 = v0.113.0 or later;
-         GAME_V0114 = v0.114.0 or later. -->
-    <DefineConstants Condition="'$(GameVersion)' == 'v0.111.0' Or '$(GameVersion)' == 'v0.113.0' Or '$(GameVersion)' == 'v0.114.0'">$(DefineConstants);GAME_V0111</DefineConstants>
-    <DefineConstants Condition="'$(GameVersion)' == 'v0.113.0' Or '$(GameVersion)' == 'v0.114.0'">$(DefineConstants);GAME_V0113</DefineConstants>
-    <DefineConstants Condition="'$(GameVersion)' == 'v0.114.0'">$(DefineConstants);GAME_V0114</DefineConstants>
+         GAME_V0114 = v0.114.0 or later; GAME_V0115 = v0.115.0 or later. -->
+    <DefineConstants Condition="'$(GameVersion)' == 'v0.111.0' Or '$(GameVersion)' == 'v0.113.0' Or '$(GameVersion)' == 'v0.114.0' Or '$(GameVersion)' == 'v0.115.0'">$(DefineConstants);GAME_V0111</DefineConstants>
+    <DefineConstants Condition="'$(GameVersion)' == 'v0.113.0' Or '$(GameVersion)' == 'v0.114.0' Or '$(GameVersion)' == 'v0.115.0'">$(DefineConstants);GAME_V0113</DefineConstants>
+    <DefineConstants Condition="'$(GameVersion)' == 'v0.114.0' Or '$(GameVersion)' == 'v0.115.0'">$(DefineConstants);GAME_V0114</DefineConstants>
+    <DefineConstants Condition="'$(GameVersion)' == 'v0.115.0'">$(DefineConstants);GAME_V0115</DefineConstants>
   </PropertyGroup>
 
   <ItemGroup>
@@ -57,8 +58,8 @@
   </ItemGroup>
 
   <Target Name="_CheckGameVersion" BeforeTargets="ResolveAssemblyReferences">
-    <Error Condition="'$(GameVersion)' != 'v0.107.1' And '$(GameVersion)' != 'v0.111.0' And '$(GameVersion)' != 'v0.113.0' And '$(GameVersion)' != 'v0.114.0'"
-           Text="Unsupported GameVersion '$(GameVersion)' (supported: v0.107.1, v0.111.0, v0.113.0, v0.114.0)." />
+    <Error Condition="'$(GameVersion)' != 'v0.107.1' And '$(GameVersion)' != 'v0.111.0' And '$(GameVersion)' != 'v0.113.0' And '$(GameVersion)' != 'v0.114.0' And '$(GameVersion)' != 'v0.115.0'"
+           Text="Unsupported GameVersion '$(GameVersion)' (supported: v0.107.1, v0.111.0, v0.113.0, v0.114.0, v0.115.0)." />
     <Error Condition="!Exists('$(GameLibDir)sts2.dll')"
            Text="No game DLLs for $(GameVersion): $(GameLibDir)sts2.dll is missing. Stage them with `python scripts/setup_oracle.py --version $(GameVersion) &lt;data_sts2_* dir&gt;` (docs/bring-your-own-game.md)." />
     <Warning Condition="'$(_GameLibIsLegacy)' == 'true'"

@@ -1334,14 +1334,17 @@ fn resolve_power_appliers(out: &mut Value, seats: &BTreeMap<String, i64>) {
 /// levels act in a fight). Twin of `sts2_core::ascension::combat_ascension`.
 const BLITZ_FIGHT_ASCENSION: [u8; 6] = [0, 0, 0, 8, 9, 9];
 
-/// `$.game_version` for the wire: the build, normalized (a hotfix is its
-/// base build), or `None` for v0.107.1 and a board that names no build.
+/// `$.game_version` for the wire: the engine build the board's game plays
+/// on (`GameVersion::for_live_game`: a hotfix is its base build, a game
+/// newer than every build the newest one), or `None` for v0.107.1 and a
+/// board that names no build. A board comes from the running game, so it is
+/// read as the advisor reads the mod's requests.
 fn wire_game_version(board: &Value) -> Result<Option<&'static str>, UnsupportedState> {
     use sts2_core::game_version::GameVersion;
     match board.get("game_version") {
         None | Some(Value::Null) => Ok(None),
         Some(Value::String(s)) if s.trim().is_empty() => Ok(None),
-        Some(Value::String(s)) => match s.parse::<GameVersion>() {
+        Some(Value::String(s)) => match GameVersion::for_live_game(s) {
             Ok(GameVersion::V0_107_1) => Ok(None),
             Ok(v) => Ok(Some(v.as_str())),
             Err(e) => unsupported(format!("$.game_version: {e}")),
@@ -2103,6 +2106,37 @@ mod tests {
             wire["player"]["wuppy"],
             json!({"alive": false, "hp": 0, "max_hp": 30, "block": 0})
         );
+    }
+
+    #[test]
+    fn a_board_from_an_unported_game_plays_on_the_newest_build_below_it() {
+        // A game the engine has no build of imports as the newest build
+        // below it instead of being refused, like the advisor's requests.
+        let board = |version: &str| {
+            json!({
+                "type": "combat_action", "round": 1, "game_version": version,
+                "player": {"hp": 50, "max_hp": 80, "block": 0, "energy": 3, "max_energy": 3, "powers": []},
+                "hand": [], "draw_pile": {"cards": []}, "discard_pile": {"cards": []},
+                "exhaust_pile": {"cards": []},
+                "enemies": [{"id": "NIBBIT", "name": "Nibbit", "is_alive": true, "hp": 20, "max_hp": 30,
+                    "block": 0, "powers": [], "next_move_id": "BITE_MOVE", "intents": []}],
+                "potions": [],
+                "run_state": {"gold": 0, "character": "IRONCLAD", "ascension": 0,
+                    "relics": [], "master_deck": []},
+            })
+        };
+        for (version, want) in [
+            ("v0.116.0", "v0.115.0"),
+            ("v0.115.0", "v0.115.0"),
+            ("v0.113.1", "v0.113.0"),
+            ("v0.112.0", "v0.111.0"),
+        ] {
+            let (wire, _) = combat_wire_from_bridge(&board(version), "Ironclad", 0).unwrap();
+            assert_eq!(wire["game_version"], json!(want), "{version}");
+            sts2_wire::state_from_json(&wire).expect("engine parses the wire");
+        }
+        let err = combat_wire_from_bridge(&board("v0.99.0"), "Ironclad", 0).unwrap_err();
+        assert!(err.0.contains("$.game_version"), "{}", err.0);
     }
 
     #[test]

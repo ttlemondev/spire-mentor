@@ -57,6 +57,7 @@ fn ppo_policy_completes_short_run(seed: i32) {
         livelock_stall_limit: DEFAULT_LIVELOCK_STALL_LIMIT,
         act1: sts2_runai::arena::Act1Choice::default(),
         game_version: sts2_core::GameVersion::default(),
+        game_mode: sts2_core::GameMode::Standard,
         audit: false,
         ablate: None,
     };

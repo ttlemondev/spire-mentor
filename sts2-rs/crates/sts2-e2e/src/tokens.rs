@@ -122,6 +122,22 @@ impl From<TokRow> for crate::net::PolicyRow {
     }
 }
 
+impl From<TokRow> for crate::net::ValueRow {
+    /// The arrays the value forward reads: the policy's and the PRIV tokens
+    /// (empty unless the row was encoded with `priv_`).
+    fn from(mut r: TokRow) -> Self {
+        Self {
+            pcat: std::mem::take(&mut r.pcat),
+            pcont: std::mem::take(&mut r.pcont),
+            psec: std::mem::take(&mut r.psec),
+            ppool_tok: std::mem::take(&mut r.ppool_tok),
+            ppool_vid: std::mem::take(&mut r.ppool_vid),
+            ppool_w: std::mem::take(&mut r.ppool_w),
+            policy: r.into(),
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 struct Static {
     key: (u8, i32),

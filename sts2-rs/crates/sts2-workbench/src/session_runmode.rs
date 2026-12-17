@@ -179,7 +179,17 @@ impl Session {
         threads: u32,
         reward_sims: Option<i64>,
     ) -> Result<Value, SessionError> {
-        self.require_standard_mode("a run-mode run")?;
+        // A special mode runs only under its own e2e student (Ironclad's
+        // Dread net): the other run brains were never taught its rules.
+        #[cfg(feature = "e2e")]
+        let own_student = self.e2e_setup
+            && crate::e2e::character(character)
+                .is_ok_and(|who| crate::e2e::is_dread_student(who, self.game_mode));
+        #[cfg(not(feature = "e2e"))]
+        let own_student = false;
+        if !own_student {
+            self.require_standard_mode("a run-mode run")?;
+        }
         if matches!(mode_seed, ModeSeed::Game(_)) && !self.e2e_setup {
             return Err(SessionError::new(
                 400,

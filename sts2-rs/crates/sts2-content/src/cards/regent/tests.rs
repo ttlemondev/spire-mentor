@@ -4390,3 +4390,78 @@ fn alignment_gains_nothing_under_no_energy_gain() {
     let _ = dispatch(&mut state, CardId::Alignment, None);
     assert_eq!(state.player.energy, 1);
 }
+
+/// Demise's turn-end damage breaks the Ceremonial Beast's Plow, which strips
+/// Plow, Strength and Dark Shackles; Dark Shackles' own `AfterSideTurnEnd`
+/// still runs in that pass (C# snapshots the listeners) and refunds +9
+/// Strength, then removes itself, a no-op on the already-removed power. Rust
+/// collects the walk's effects first and applies them as a batch: the refund
+/// mints the new Strength with the next free power uid, which after the strip
+/// is Dark Shackles' old one, and the batched self-removal of that uid then
+/// deleted the new Strength (parity Defect v0.114.0 whole run 3343, act1
+/// combat@205: the beast kept no Strength). Uids here are laid out so the
+/// strip frees the highest one.
+#[test]
+fn a_plow_break_mid_turn_end_still_runs_dark_shackles_refund() {
+    install_pool();
+    let (mut state, e) = fresh_state_with_enemy(169);
+    {
+        let beast = state
+            .creatures
+            .iter_mut()
+            .find(|c| c.id == e.0)
+            .expect("beast");
+        beast.species = Some(MonsterKind::CeremonialBeast);
+        beast.monster_id = MonsterId("CeremonialBeast");
+        let mut ai = crate::monsters::act1_overgrowth::create_ceremonial_beast_ai();
+        ai.set_owner(e);
+        beast.ai = Some(ai);
+    }
+    // The beast's powers in application order; Dark Shackles' own -9 is
+    // already in the Strength (6 - 9). Demise holds the highest uid the strip
+    // leaves, so the refund's new Strength reuses Dark Shackles' 904.
+    for (raw, kind, amount) in [
+        (901, PowerKind::Plow, 160),
+        (903, PowerKind::Demise, 9),
+        (902, PowerKind::Strength, -3),
+        (904, PowerKind::DarkShackles, 9),
+    ] {
+        let id = NonZeroU32::new(raw).expect("nz");
+        state.powers.push(sts2_core::Power::new(id, kind, amount));
+        state
+            .creatures
+            .iter_mut()
+            .find(|c| c.id == e.0)
+            .expect("beast")
+            .powers
+            .push(sts2_core::PowerUid(id));
+    }
+    let powers = |state: &CombatState| {
+        let beast = state.creatures.iter().find(|c| c.id == e.0).expect("beast");
+        beast
+            .powers
+            .iter()
+            .filter_map(|p| state.powers.get_by_id(p.0).map(|p| (p.kind, p.amount)))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        powers(&state),
+        vec![
+            (PowerKind::Plow, 160),
+            (PowerKind::Demise, 9),
+            (PowerKind::Strength, -3),
+            (PowerKind::DarkShackles, 9),
+        ]
+    );
+    state.side = sts2_core::Side::Enemy;
+    sts2_core::hooks::dispatch_after_turn_end(
+        &mut state,
+        &sts2_core::hooks::TurnSideCtx {
+            side: sts2_core::Side::Enemy,
+        },
+    );
+    assert_eq!(
+        powers(&state),
+        vec![(PowerKind::Demise, 9), (PowerKind::Strength, 9)]
+    );
+}

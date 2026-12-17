@@ -282,7 +282,26 @@ impl Workbench {
         self.inner.has_e2e()
     }
 
-    /// The Fool's student's weights filename (`/e2e/<file>`, v0.113.0),
+    /// Ironclad's Dread student's weights filename (`/e2e/<file>`,
+    /// v0.114.0), fetched only when a Dread Ironclad run needs it. `load_e2e`
+    /// takes its bytes too.
+    #[must_use]
+    pub fn e2e_dread_file() -> String {
+        sts2_workbench::api::Workbench::e2e_dread_file().to_string()
+    }
+
+    /// Record why the page could not fetch the Dread weights.
+    pub fn set_e2e_dread_error(&mut self, reason: &str) {
+        self.inner.set_e2e_dread_error(reason);
+    }
+
+    /// Whether Ironclad's Dread student is loaded.
+    #[must_use]
+    pub fn has_e2e_dread(&self) -> bool {
+        self.inner.has_e2e_dread()
+    }
+
+    /// The Fool's student's weights filename (`/e2e/<file>`, v0.114.0),
     /// fetched only when a Fool run needs it. `load_e2e` takes its bytes too.
     #[must_use]
     pub fn e2e_fool_file() -> String {

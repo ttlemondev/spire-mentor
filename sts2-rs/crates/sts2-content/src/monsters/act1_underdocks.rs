@@ -214,10 +214,7 @@ fn skittish_after_damage(
     // hit is a bare `CreatureCmd.Damage` with no attack command (Capture
     // Spirit, CaptureSpirit.cs OnPlay), so it does not trigger Skittish
     // (Necrobinder full seeds 4719/4900/5481).
-    if unblocked_damage == 0
-        || !props.contains(ValueProps::MOVE)
-        || props.contains(ValueProps::UNBLOCKABLE)
-    {
+    if !props.contains(ValueProps::MOVE) || props.contains(ValueProps::UNBLOCKABLE) {
         return sts2_core::card_effects::EffectResult::NotImplemented;
     }
     // `command.ModelSource is CardModel` — the player's own card, or a card
@@ -252,7 +249,19 @@ fn skittish_after_damage(
     let Some(pid) = pid else {
         return sts2_core::card_effects::EffectResult::NotImplemented;
     };
+    // C# reads only the command's FIRST result on the owner
+    // (`FirstOrDefault(r => r.Receiver == Owner)`): a blocked first hit
+    // grants nothing, whatever the later hits do (Uproar's 6+6 into 7
+    // block, GH #2148). `counter == 2` marks that for the rest of the
+    // command; `grant_latched_skittish` resets it at the command boundary.
     if let Some(p) = state.powers.get_mut_by_id(pid) {
+        if p.skip_next_tick {
+            return sts2_core::card_effects::EffectResult::Resolved;
+        }
+        if unblocked_damage == 0 {
+            p.counter = 2;
+            return sts2_core::card_effects::EffectResult::NotImplemented;
+        }
         p.skip_next_tick = true;
     }
     sts2_core::card_effects::EffectResult::Resolved

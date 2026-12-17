@@ -12,11 +12,28 @@
 //! only materialises once a *path* is walked (see the run-RNG notes in
 //! `sts2_core::run_rng_set`):
 //!
-//! * **Seed-alone (exact, cheap).** Neow offers, per-act encounter/elite/boss
+//! * **Seed-alone (exact, cheap).** The Act-1 variant (Overgrowth or
+//!   Underdocks, rolled off the `act_selection` stream and the profile's
+//!   unlock state: `--underdocks`), Neow offers, per-act encounter/elite/boss
 //!   identities, the shuffled event *pool*, and the Ancient (boss-relic)
 //!   offers are all pre-rolled at run start off isolated / `up_front` streams.
 //!   These are computed with no combat, from a freshly initialised
 //!   [`RunManager`], and matched exactly.
+//!
+//! ## Which events a `?` can reach
+//!
+//! Each act opens in its Ancient's event room (Neow in act 1), and C#
+//! `MarkRoomVisited` counts that room as an event visit, so the act's
+//! `eventsVisited` cursor is already 1 when the first `?` pulls
+//! (`RunManager.cs:903`, `RoomSet.cs:92-93`; the engine does the same in
+//! `RunManager::with_neow_start` and on act entry). Event pool slot 0 is
+//! therefore skipped: a `?` reaches it only after the walk wraps past the end
+//! of the pool. The first `?` pulls slot 1, *if* that event's `IsAllowed`
+//! passes at that moment (`CrystalSphere`: gold >= 100 and act 2+;
+//! `TeaMaster`: gold >= 150 and act 1-2; others gate on act, potions, deck...);
+//! a gated-out event is passed over and the walk takes the next slot.
+//! `event_in_pool` therefore matches slots 1.., and `first_event` names
+//! slot 1.
 //! * **Path-dependent (driven, best-effort).** Which concrete card a reward
 //!   screen shows, which relic a pickup yields, and which event a `?` resolves
 //!   to depend on the shared `rewards` cursor + pity counters + the visited-set
@@ -42,6 +59,7 @@ use serde::{Deserialize, Serialize};
 use sts2_content::run_callbacks::{
     initialize_run_setup, new_run_manager_for_character_with_ascension,
 };
+use sts2_core::act_selection::{roll_acts_for, ActSelectionUnlocks, ActVariant};
 use sts2_core::cards::CardId;
 use sts2_core::events::EventId;
 use sts2_core::full_run::{drive_full_run, FullRunConfig, RunPolicy};
@@ -98,6 +116,31 @@ pub enum SeedMode {
     Int,
 }
 
+/// The profile's Underdocks state, which decides how the Act-1 variant is
+/// rolled (`ActModel.GetRandomList`, see `sts2_core::act_selection`).
+#[derive(Debug, Clone, Copy, ValueEnum, PartialEq, Eq, Default, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum UnderdocksState {
+    /// Unlocked and already discovered (a full profile): the seed picks
+    /// Overgrowth or Underdocks.
+    #[default]
+    Discovered,
+    /// Unlocked but never played: the game forces Underdocks (singleplayer).
+    Undiscovered,
+    /// Not unlocked: always Overgrowth.
+    Locked,
+}
+
+impl UnderdocksState {
+    const fn unlocks(self) -> ActSelectionUnlocks {
+        match self {
+            Self::Discovered => ActSelectionUnlocks::live_game(true, true),
+            Self::Undiscovered => ActSelectionUnlocks::live_game(true, false),
+            Self::Locked => ActSelectionUnlocks::live_game(false, false),
+        }
+    }
+}
+
 #[derive(Debug, Args)]
 pub struct SeedfindArgs {
     /// Path to the TOML spec describing the target combination.
@@ -111,6 +154,11 @@ pub struct SeedfindArgs {
     /// Ascension level (0-20). Overrides the spec's `ascension` if given.
     #[arg(long)]
     pub ascension: Option<u8>,
+
+    /// The profile's Underdocks state, for the Act-1 roll. Overrides the
+    /// spec's `underdocks` if given; default `discovered` (a full profile).
+    #[arg(long, value_enum)]
+    pub underdocks: Option<UnderdocksState>,
 
     /// Game build to search — filled from the global `--game-version` flag
     /// by `main` (GH #787), not a flag of its own.
@@ -174,6 +222,9 @@ pub struct Spec {
     pub character: Option<String>,
     /// Ascension level. CLI `--ascension` overrides this.
     pub ascension: Option<u8>,
+    /// Profile Underdocks state for the Act-1 roll (`discovered`,
+    /// `undiscovered`, `locked`). CLI `--underdocks` overrides this.
+    pub underdocks: Option<UnderdocksState>,
 
     // ── seed-alone predicates ──
     /// Each relic (UPPER_SNAKE id) must appear among the three Neow offers.
@@ -185,9 +236,16 @@ pub struct Spec {
     /// Each `{act, id}` must appear in the act's encounter pool (normal ∪ elite).
     #[serde(default)]
     pub encounter: Vec<ActId>,
-    /// Each `{act, id}` must appear in the act's shuffled event pool.
+    /// Act-1 variant (`overgrowth` or `underdocks`).
+    pub act1: Option<String>,
+    /// Each `{act, id}` must appear in the act's shuffled event pool at a
+    /// slot a `?` can reach (1..; slot 0 goes to the act's Ancient room).
     #[serde(default)]
     pub event_in_pool: Vec<ActId>,
+    /// Each `{act, id}` must be the act's first `?` event (pool slot 1),
+    /// subject to its `IsAllowed` gate when that `?` is entered.
+    #[serde(default)]
+    pub first_event: Vec<ActId>,
     /// Each `{act, relic}` must appear among that act's Ancient boss-relic offers.
     #[serde(default)]
     pub ancient_offer: Vec<ActRelic>,
@@ -264,6 +322,7 @@ impl Spec {
         for e in self
             .event_in_pool
             .iter()
+            .chain(self.first_event.iter())
             .map(|a| &a.id)
             .chain(self.event_visited.iter())
         {
@@ -276,9 +335,15 @@ impl Spec {
             .iter()
             .chain(self.encounter.iter())
             .chain(self.event_in_pool.iter())
+            .chain(self.first_event.iter())
         {
             if a.act < 1 || a.act > 3 {
                 return Err(format!("act out of range (1-3): {}", a.act));
+            }
+        }
+        if let Some(v) = &self.act1 {
+            if act1_from_name(v).is_none() {
+                return Err(format!("unknown act1 (overgrowth|underdocks): {v:?}"));
             }
         }
         for a in &self.ancient_offer {
@@ -307,6 +372,12 @@ fn relic_from_name(name: &str) -> Option<RelicId> {
         .find(|r| r.to_python_name().eq_ignore_ascii_case(name))
 }
 
+fn act1_from_name(name: &str) -> Option<ActVariant> {
+    [ActVariant::Overgrowth, ActVariant::Underdocks]
+        .into_iter()
+        .find(|a| a.id().eq_ignore_ascii_case(name))
+}
+
 fn card_from_name(name: &str) -> Option<CardId> {
     CardId::all()
         .iter()
@@ -320,6 +391,8 @@ fn card_from_name(name: &str) -> Option<CardId> {
 /// evidence, and what `--dump` prints.
 #[derive(Debug, Clone, Serialize)]
 pub struct Snapshot {
+    /// The rolled Act-1 variant (`OVERGROWTH` / `UNDERDOCKS`).
+    pub act1: String,
     pub neow_offers: Vec<String>,
     pub acts: Vec<ActSnapshot>,
 }
@@ -331,39 +404,54 @@ pub struct ActSnapshot {
     pub boss: String,
     pub normal_encounters: Vec<String>,
     pub elite_encounters: Vec<String>,
+    /// The act's whole shuffled event list, as the save's `event_ids`.
+    /// Slot 0 is used up by the Ancient's room (see the module doc).
     pub event_pool: Vec<String>,
+    /// Slot 1: the event the act's first `?` pulls if its `IsAllowed`
+    /// passes then.
+    pub first_event: Option<String>,
     pub ancient: Option<String>,
     pub ancient_offers: Vec<String>,
 }
 
+/// What a seed's run is built from besides the seed itself.
+#[derive(Debug, Clone, Copy)]
+struct RunSetup {
+    character: CharacterId,
+    ascension: u8,
+    game_version: GameVersion,
+    underdocks: UnderdocksState,
+}
+
+impl RunSetup {
+    /// The Act-1 variant `seed` rolls for this profile, the way
+    /// `StartRunLobby.BeginRunLocally` does (`act_selection` stream).
+    fn act1(&self, seed: u64) -> ActVariant {
+        roll_acts_for(self.game_version, seed, &self.underdocks.unlocks())[0]
+    }
+}
+
 /// Build a fully-initialised run manager the same way the arena / PyO3 paths
-/// do: construct → `with_neow_start` → `initialize_run_setup`. This pre-rolls
+/// do: construct → `with_neow_start` → rolled act 1 → `initialize_run_setup`. This pre-rolls
 /// every act's rooms (encounters / boss / event pool / ancient) off `up_front`
 /// and rolls the Neow offers, all deterministically from `seed`.
 ///
 /// `seed` is the run's hashed master seed (`RunRngSet.Seed`) — a `uint` in
 /// v0.107.1, a full `ulong` in v0.111.0 (GH #788).
-fn ready_run_manager(
-    seed: u64,
-    character: CharacterId,
-    ascension: u8,
-    game_version: GameVersion,
-) -> RunManager {
-    let mut rm = new_run_manager_for_character_with_ascension(seed as i32, character, ascension)
-        .with_game_version(game_version)
-        .with_run_seed(seed)
-        .with_neow_start();
+fn ready_run_manager(seed: u64, setup: &RunSetup) -> RunManager {
+    let mut rm =
+        new_run_manager_for_character_with_ascension(seed as i32, setup.character, setup.ascension)
+            .with_game_version(setup.game_version)
+            .with_run_seed(seed)
+            .with_neow_start()
+            .with_act1(setup.act1(seed));
     initialize_run_setup(&mut rm);
     rm
 }
 
-fn snapshot(
-    seed: u64,
-    character: CharacterId,
-    ascension: u8,
-    game_version: GameVersion,
-) -> Snapshot {
-    let mut rm = ready_run_manager(seed, character, ascension, game_version);
+fn snapshot(seed: u64, setup: &RunSetup) -> Snapshot {
+    let mut rm = ready_run_manager(seed, setup);
+    let act1 = rm.run_state.act1.id().to_string();
 
     let neow_offers = rm
         .run_state
@@ -392,7 +480,8 @@ fn snapshot(
             .iter()
             .map(|s| (*s).to_string())
             .collect();
-        let event_pool = g.events_shuffled.iter().map(|s| (*s).to_string()).collect();
+        let event_pool: Vec<String> = g.events_shuffled.iter().map(|s| (*s).to_string()).collect();
+        let first_event = event_pool.get(1).cloned();
         let ancient = g.ancient.map(|a| a.entry().to_string());
         acts.push(ActSnapshot {
             act: (act_idx + 1) as u8,
@@ -400,6 +489,7 @@ fn snapshot(
             normal_encounters,
             elite_encounters,
             event_pool,
+            first_event,
             ancient,
             ancient_offers: Vec::new(), // filled below (needs act_index mutation)
         });
@@ -428,7 +518,11 @@ fn snapshot(
     }
     rm.run_state.act_index = saved_act;
 
-    Snapshot { neow_offers, acts }
+    Snapshot {
+        act1,
+        neow_offers,
+        acts,
+    }
 }
 
 impl Snapshot {
@@ -438,6 +532,11 @@ impl Snapshot {
 
     /// Evaluate the seed-alone predicates. Returns `true` iff all hold.
     fn matches_seed_alone(&self, spec: &Spec) -> bool {
+        if let Some(v) = &spec.act1 {
+            if !self.act1.eq_ignore_ascii_case(v) {
+                return false;
+            }
+        }
         let neow: BTreeSet<&str> = self.neow_offers.iter().map(String::as_str).collect();
         for r in &spec.neow_offer {
             if !neow.iter().any(|o| o.eq_ignore_ascii_case(r)) {
@@ -467,7 +566,26 @@ impl Snapshot {
             let Some(a) = self.act(e.act) else {
                 return false;
             };
-            if !a.event_pool.iter().any(|x| x.eq_ignore_ascii_case(&e.id)) {
+            // Slot 0 is the Ancient room's visit; a `?` reaches it only
+            // after wrapping past the end of the pool.
+            if !a
+                .event_pool
+                .iter()
+                .skip(1)
+                .any(|x| x.eq_ignore_ascii_case(&e.id))
+            {
+                return false;
+            }
+        }
+        for e in &spec.first_event {
+            let Some(a) = self.act(e.act) else {
+                return false;
+            };
+            if !a
+                .first_event
+                .as_deref()
+                .is_some_and(|x| x.eq_ignore_ascii_case(&e.id))
+            {
                 return false;
             }
         }
@@ -660,14 +778,7 @@ impl RunPolicy for CollectingPolicy {
 }
 
 /// Drive `paths` random full runs for one seed and collect each path's trace.
-fn collect_driven(
-    seed: u64,
-    character: CharacterId,
-    ascension: u8,
-    game_version: GameVersion,
-    paths: u32,
-    max_steps: usize,
-) -> DrivenObservations {
+fn collect_driven(seed: u64, setup: &RunSetup, paths: u32, max_steps: usize) -> DrivenObservations {
     let cfg = FullRunConfig {
         max_steps,
         invincible: true,
@@ -679,7 +790,7 @@ fn collect_driven(
         // Vary the policy seed per path so distinct paths are sampled, while
         // keeping the run seed (and thus the content) fixed.
         let policy_seed = (seed as i32).wrapping_add(path.wrapping_mul(0x9E37_79B9) as i32);
-        let mut rm = ready_run_manager(seed, character, ascension, game_version);
+        let mut rm = ready_run_manager(seed, setup);
         let mut policy = CollectingPolicy::from_run_seed(policy_seed);
         let _ = drive_full_run(&mut rm, &mut policy, &cfg);
         obs.paths.push(policy.trace);
@@ -800,6 +911,8 @@ struct PathReport {
 struct Match {
     seed: String,
     numeric_seed: i128,
+    /// The rolled Act-1 variant.
+    act1: String,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     ancient_offers: Vec<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -855,27 +968,18 @@ fn build_routes(spec: &Spec, obs: &DrivenObservations) -> Vec<PathReport> {
 fn evaluate(
     cand: &Candidate,
     spec: &Spec,
-    character: CharacterId,
-    ascension: u8,
-    game_version: GameVersion,
+    setup: &RunSetup,
     paths: u32,
     max_steps: usize,
 ) -> Option<Match> {
-    let snap = snapshot(cand.numeric, character, ascension, game_version);
+    let snap = snapshot(cand.numeric, setup);
     if !snap.matches_seed_alone(spec) {
         return None;
     }
     let mut card_reward_hits = Vec::new();
     let mut routes = Vec::new();
     if spec.has_driven_predicates() {
-        let obs = collect_driven(
-            cand.numeric,
-            character,
-            ascension,
-            game_version,
-            paths,
-            max_steps,
-        );
+        let obs = collect_driven(cand.numeric, setup, paths, max_steps);
         if !obs.matches_driven(spec) {
             return None;
         }
@@ -901,7 +1005,8 @@ fn evaluate(
 
     Some(Match {
         seed: cand.label.clone(),
-        numeric_seed: cand.reported(game_version),
+        numeric_seed: cand.reported(setup.game_version),
+        act1: snap.act1.clone(),
         ancient_offers,
         neow_offers: if spec.neow_offer.is_empty() {
             Vec::new()
@@ -945,6 +1050,12 @@ pub fn run<W: Write>(args: SeedfindArgs, out: &mut W) -> io::Result<usize> {
     };
     let ascension = args.ascension.or(spec.ascension).unwrap_or(0);
     let game_version = args.game_version;
+    let setup = RunSetup {
+        character,
+        ascension,
+        game_version,
+        underdocks: args.underdocks.or(spec.underdocks).unwrap_or_default(),
+    };
 
     // `--dump`: print one seed's snapshot and exit.
     if let Some(dump) = &args.dump {
@@ -966,7 +1077,7 @@ pub fn run<W: Write>(args: SeedfindArgs, out: &mut W) -> io::Result<usize> {
                 }
             }
         };
-        let snap = snapshot(cand.numeric, character, ascension, game_version);
+        let snap = snapshot(cand.numeric, &setup);
         let json = serde_json::to_string_pretty(&snap).expect("snapshot serializes");
         writeln!(
             out,
@@ -975,17 +1086,25 @@ pub fn run<W: Write>(args: SeedfindArgs, out: &mut W) -> io::Result<usize> {
             cand.reported(game_version)
         )?;
         writeln!(out, "{json}")?;
+        writeln!(
+            out,
+            "act 1 is {} (Underdocks {:?}). event_pool slot 0 goes to the act's Ancient room; \
+             first_event (slot 1) is the first `?` if its IsAllowed passes then \
+             (CrystalSphere: gold >= 100, act 2+; TeaMaster: gold >= 150, act 1-2).",
+            snap.act1, setup.underdocks
+        )?;
         return Ok(0);
     }
 
     writeln!(
         out,
-        "seedfind: scanning {} seeds ({:?} mode, start={}) for {:?} A{} — {}",
+        "seedfind: scanning {} seeds ({:?} mode, start={}) for {:?} A{}, Underdocks {:?} — {}",
         args.seeds,
         args.mode,
         args.seed_start,
         character,
         ascension,
+        setup.underdocks,
         if spec.has_driven_predicates() {
             format!("driven ({} path(s)/seed)", args.paths_per_seed)
         } else {
@@ -1001,6 +1120,7 @@ pub fn run<W: Write>(args: SeedfindArgs, out: &mut W) -> io::Result<usize> {
     let paths = args.paths_per_seed;
     let max_steps = args.max_steps;
     let spec_ref = &spec;
+    let setup_ref = &setup;
     let mode = args.mode;
     let limit = args.limit;
 
@@ -1025,15 +1145,7 @@ pub fn run<W: Write>(args: SeedfindArgs, out: &mut W) -> io::Result<usize> {
                 .filter_map(|idx| {
                     let cand = candidate(mode, idx, game_version);
                     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                        evaluate(
-                            &cand,
-                            spec_ref,
-                            character,
-                            ascension,
-                            game_version,
-                            paths,
-                            max_steps,
-                        )
+                        evaluate(&cand, spec_ref, setup_ref, paths, max_steps)
                     }))
                     .ok()
                     .flatten()
@@ -1076,7 +1188,7 @@ pub fn run<W: Write>(args: SeedfindArgs, out: &mut W) -> io::Result<usize> {
 
     writeln!(out, "── {} match(es) ──", matches.len())?;
     for m in &matches {
-        write!(out, "  seed {}", m.seed)?;
+        write!(out, "  seed {}  act1={}", m.seed, m.act1)?;
         if !m.neow_offers.is_empty() {
             write!(out, "  neow=[{}]", m.neow_offers.join(", "))?;
         }
@@ -1118,6 +1230,131 @@ pub fn run<W: Write>(args: SeedfindArgs, out: &mut W) -> io::Result<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn default_setup() -> RunSetup {
+        RunSetup {
+            character: CharacterId::Ironclad,
+            ascension: 0,
+            game_version: GameVersion::default(),
+            underdocks: UnderdocksState::default(),
+        }
+    }
+
+    /// Runs played in the real game (v0.114.0, Regent, a full
+    /// profile) the regression cases come from.
+    fn v0114(underdocks: UnderdocksState) -> RunSetup {
+        RunSetup {
+            character: CharacterId::Regent,
+            ascension: 0,
+            game_version: GameVersion::V0_114_0,
+            underdocks,
+        }
+    }
+
+    fn snap_v0114(seed: &str, underdocks: UnderdocksState) -> Snapshot {
+        snapshot(
+            hash_seed_string(GameVersion::V0_114_0, seed),
+            &v0114(underdocks),
+        )
+    }
+
+    /// Seed 366 played Underdocks (boss Waterfall Giant) and 380 / 188
+    /// Overgrowth; a bare `RunManager::new` was always Overgrowth.
+    #[test]
+    fn act1_variant_is_rolled_per_seed() {
+        let s = snap_v0114("366", UnderdocksState::Discovered);
+        assert_eq!(s.act1, "UNDERDOCKS");
+        assert_eq!(s.acts[0].boss, "WATERFALL_GIANT_BOSS");
+        // The played save's act lists (`acts[i].rooms.event_ids`) start so.
+        assert_eq!(&s.acts[0].event_pool[..2], ["PunchOff", "DrowningBeacon"]);
+        assert_eq!(
+            &s.acts[1].event_pool[..2],
+            ["RanwidTheElder", "TheLanternKey"]
+        );
+        assert_eq!(&s.acts[2].event_pool[..2], ["Symbiote", "WarHistorianRepy"]);
+        for seed in ["380", "188"] {
+            assert_eq!(
+                snap_v0114(seed, UnderdocksState::Discovered).act1,
+                "OVERGROWTH",
+                "seed {seed}"
+            );
+        }
+        // Agrees with the act_selection roll from the display seed.
+        for seed in ["366", "380", "188"] {
+            let rolled = sts2_core::act_selection::roll_acts_for_seed_for(
+                GameVersion::V0_114_0,
+                seed,
+                &ActSelectionUnlocks::live_game(true, true),
+            )[0];
+            assert_eq!(
+                snap_v0114(seed, UnderdocksState::Discovered).act1,
+                rolled.id()
+            );
+        }
+        // The unlock state decides too: locked is always Overgrowth, an
+        // undiscovered Underdocks is forced.
+        assert_eq!(
+            snap_v0114("366", UnderdocksState::Locked).act1,
+            "OVERGROWTH"
+        );
+        assert_eq!(
+            snap_v0114("380", UnderdocksState::Undiscovered).act1,
+            "UNDERDOCKS"
+        );
+    }
+
+    /// The act's Ancient room uses up event slot 0: seed 380 act 1's one `?`
+    /// was ThisOrThat (slot 1, AromaOfChaos at 0 never offered), act 2's
+    /// three `?` were slots 1-3 with CrystalSphere at slot 0 skipped; seed
+    /// 188's first act-2 `?` was CrystalSphere at slot 1.
+    #[test]
+    fn first_event_skips_the_ancient_slot() {
+        let s = snap_v0114("380", UnderdocksState::Discovered);
+        assert_eq!(s.acts[0].event_pool[0], "AromaOfChaos");
+        assert_eq!(s.acts[0].first_event.as_deref(), Some("ThisOrThat"));
+        assert_eq!(
+            &s.acts[1].event_pool[..4],
+            [
+                "CrystalSphere",
+                "TeaMaster",
+                "ColorfulPhilosophers",
+                "BrainLeech"
+            ]
+        );
+        assert_eq!(s.acts[1].first_event.as_deref(), Some("TeaMaster"));
+        let s188 = snap_v0114("188", UnderdocksState::Discovered);
+        assert_eq!(s188.acts[1].first_event.as_deref(), Some("CrystalSphere"));
+
+        let at = |act, id: &str| ActId {
+            act,
+            id: id.to_string(),
+        };
+        // `event_in_pool` no longer matches the Ancient's slot ...
+        let slot0 = Spec {
+            event_in_pool: vec![at(2, "CrystalSphere")],
+            ..Spec::default()
+        };
+        if !s.acts[1].event_pool[1..]
+            .iter()
+            .any(|e| e == "CrystalSphere")
+        {
+            assert!(!s.matches_seed_alone(&slot0));
+        }
+        // ... and `first_event` names slot 1.
+        let first = |id: &str| Spec {
+            first_event: vec![at(2, id)],
+            ..Spec::default()
+        };
+        assert!(s.matches_seed_alone(&first("TeaMaster")));
+        assert!(!s.matches_seed_alone(&first("CrystalSphere")));
+        assert!(s188.matches_seed_alone(&first("CrystalSphere")));
+        let act1 = Spec {
+            act1: Some("underdocks".to_string()),
+            ..Spec::default()
+        };
+        assert!(!s.matches_seed_alone(&act1));
+        assert!(snap_v0114("366", UnderdocksState::Discovered).matches_seed_alone(&act1));
+    }
 
     #[test]
     fn build_routes_pins_offers_to_nodes_and_filters_targets() {
@@ -1203,8 +1440,8 @@ mod tests {
 
     #[test]
     fn snapshot_is_deterministic_per_seed() {
-        let a = snapshot(12345, CharacterId::Ironclad, 0, GameVersion::default());
-        let b = snapshot(12345, CharacterId::Ironclad, 0, GameVersion::default());
+        let a = snapshot(12345, &default_setup());
+        let b = snapshot(12345, &default_setup());
         assert_eq!(a.neow_offers, b.neow_offers);
         assert_eq!(a.acts.len(), b.acts.len());
         for (x, y) in a.acts.iter().zip(b.acts.iter()) {
@@ -1216,7 +1453,7 @@ mod tests {
 
     #[test]
     fn snapshot_populates_three_acts_with_content() {
-        let s = snapshot(999, CharacterId::Ironclad, 0, GameVersion::default());
+        let s = snapshot(999, &default_setup());
         assert_eq!(s.acts.len(), 3, "three acts generated");
         assert_eq!(s.neow_offers.len(), 3, "three neow offers");
         for a in &s.acts {
@@ -1237,7 +1474,7 @@ mod tests {
     #[test]
     fn empty_spec_matches_every_seed() {
         let spec = Spec::default();
-        let snap = snapshot(1, CharacterId::Ironclad, 0, GameVersion::default());
+        let snap = snapshot(1, &default_setup());
         assert!(snap.matches_seed_alone(&spec));
     }
 
@@ -1281,7 +1518,7 @@ mod tests {
     fn ancient_offer_predicate_matches_when_present() {
         // Find any seed whose act-2 ancient offers something, then assert the
         // predicate accepts that exact relic and rejects a bogus one.
-        let snap = snapshot(4242, CharacterId::Ironclad, 0, GameVersion::default());
+        let snap = snapshot(4242, &default_setup());
         let offer = snap.acts[1]
             .ancient_offers
             .first()

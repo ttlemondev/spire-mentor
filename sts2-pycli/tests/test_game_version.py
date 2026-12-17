@@ -43,7 +43,7 @@ def test_normalize_accepts_both_spellings(raw) -> None:
     assert sts2_client.normalize_game_version(raw) == "v0.111.0"
 
 
-@pytest.mark.parametrize("raw", ["v0.103.2", "v0.115.0", "v0.107.0", "v0.113.1-beta"])
+@pytest.mark.parametrize("raw", ["v0.103.2", "v0.116.0", "v0.107.0", "v0.113.1-beta"])
 def test_normalize_rejects_unsupported(raw) -> None:
     with pytest.raises(ValueError, match="unsupported game version"):
         sts2_client.normalize_game_version(raw)
@@ -234,3 +234,27 @@ def test_oracle_fresh_checks_the_selected_versions_build(tmp_path) -> None:
     # A fresh v0.107.1 build cannot vouch for an unbuilt v0.111.0 one.
     with pytest.raises(SystemExit, match=r"NOT BUILT for v0\.111\.0"):
         pa.assert_oracle_fresh(str(tmp_path), "v0.111.0")
+
+
+@pytest.mark.parametrize(
+    ("raw", "want"),
+    [
+        ("v0.111.0", "v0.111.0"),
+        (" 0.113.1 ", "v0.113.0"),
+        ("v0.115.0", "v0.115.0"),
+        ("0.115.2", "v0.115.0"),
+        # A game the engine has no build of plays on the newest build below
+        # it (v0.115.0 did, on v0.114.0, until GH #2197); a line between two
+        # builds on the lower one.
+        ("v0.112.0", "v0.111.0"),
+        ("v0.116.0", sts2_client.SUPPORTED_GAME_VERSIONS[-1]),
+        ("v1.0.0", sts2_client.SUPPORTED_GAME_VERSIONS[-1]),
+        ("v0.107.0", None),
+        ("v0.103.2", None),
+        ("v0.113.1-beta", None),
+        ("banana", None),
+        ("", None),
+    ],
+)
+def test_a_live_game_plays_on_the_newest_build_not_above_it(raw, want) -> None:
+    assert sts2_client.live_game_build(raw) == want

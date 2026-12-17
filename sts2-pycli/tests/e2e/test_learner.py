@@ -3072,6 +3072,57 @@ def test_eval_runner_forwards_the_lanes_fill_events(
     ]
 
 
+def test_eval_runner_plays_on_the_rust_env_on_request(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`--rust-env`: `ppo.e2e.rseval`'s env and packed student, in `RS_EVAL_PROCS`
+    processes of `RS_EVAL_GAMES` games, in an arm of its own (its policy is in the
+    stack id). An argument passed on (`--games` here) wins. A request env (known or
+    not), a non-default `--policy` and an `--env` passed on are refused before the
+    export."""
+    from ppo.e2e import eval_runner as R
+    from ppo.e2e import rseval
+    from ppo.e2e.evaluate import CLEAN_MARKER
+
+    monkeypatch.setenv(CLEAN_MARKER, "1")
+    calls: list[list[str]] = []
+
+    def run(argv: list[str], env: dict[str, str]) -> SimpleNamespace:
+        calls.append(argv)
+        return SimpleNamespace(returncode=0)
+
+    def report(evals: Path, panel: Any, arm: str) -> dict[str, Any]:
+        return {"wins": 1, "scored": 1000}
+
+    req = _request(tmp_path)
+    kw = {"evals": tmp_path / "evals", "pin": None, "run": run, "report": report}
+    ref = R.run_request(req, tmp_path / "out", **kw)
+    res = R.run_request(req, tmp_path / "out", rust_env=True, extra=["--games", "64"], **kw)
+    assert res["arm"] != ref["arm"]
+    assert res["arm"].endswith(R.stack_id(None, "cpu", rseval.POLICY))
+    argv = calls[1]
+    assert argv[argv.index("--policy") + 1] == rseval.POLICY
+    assert argv[argv.index("--procs") + 1] == str(R.RS_EVAL_PROCS)
+    assert argv[argv.index("--env") + 1] == rseval.ENV
+    games = [argv[i + 1] for i, a in enumerate(argv) if a == "--games"]
+    assert games == [str(R.RS_EVAL_GAMES), "64"]  # argparse keeps the last
+    (tmp_path / "h").mkdir()
+    human = _request(tmp_path / "h", env="human")
+    with pytest.raises(R.RunnerError, match="--rust-env plays fresh runs"):
+        R.run_request(human, tmp_path / "h" / "out", rust_env=True, **kw)
+    assert not (tmp_path / "h" / "out").exists()  # refused before the export
+    (tmp_path / "t").mkdir()
+    typo = _request(tmp_path / "t", env="humna")
+    with pytest.raises(R.RunnerError, match="unknown env 'humna'"):
+        R.run_request(typo, tmp_path / "t" / "out", rust_env=True, **kw)
+    with pytest.raises(R.RunnerError, match="can't take --policy"):
+        R.run_request(req, tmp_path / "out", rust_env=True, policy="ppo.e2e.foo:make", **kw)
+    for env in (["--env", "ppo.e2e.env:E2EEnv"], ["--env=ppo.e2e.env:E2EEnv"]):
+        with pytest.raises(R.RunnerError, match="can't take --env"):
+            R.run_request(req, tmp_path / "out", rust_env=True, extra=env, **kw)
+    assert len(calls) == 2
+
+
 def test_eval_runner_plays_the_held_out_human_starts(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

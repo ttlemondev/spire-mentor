@@ -24,7 +24,7 @@ use sts2_core::full_run::{
 };
 use sts2_core::potions::CharacterId;
 use sts2_core::run_manager::{Phase, RunAction};
-use sts2_core::GameVersion;
+use sts2_core::{GameMode, GameVersion};
 
 use crate::deck_archetype::classify_archetype;
 use crate::policy::{
@@ -319,6 +319,10 @@ pub struct CellSpec {
     /// [`GameVersion::default`] when absent, which is what every arena run
     /// simulated before the switch existed.
     pub game_version: GameVersion,
+    /// The run's game mode (GH #1346 Dread). [`GameMode::Standard`] is what
+    /// every arena run simulated before the field existed. Dread forces
+    /// ascension 10 and needs v0.113.0 or newer.
+    pub game_mode: GameMode,
     /// Collect §3.6 audit records for this cell.
     pub audit: bool,
     /// E2 importance leg (plan §3.5): when set, this surface's decisions
@@ -340,6 +344,12 @@ fn is_default_game_version(v: &GameVersion) -> bool {
     *v == GameVersion::default()
 }
 
+/// `skip_serializing_if` predicate for [`ArenaRow::game_mode`].
+#[allow(clippy::trivially_copy_pass_by_ref)]
+fn is_standard_game_mode(m: &GameMode) -> bool {
+    *m == GameMode::Standard
+}
+
 /// One output row of a sweep (JSONL line in `report.jsonl`).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ArenaRow {
@@ -358,6 +368,10 @@ pub struct ArenaRow {
     /// without it reads back as that build — which is what it ran on.
     #[serde(default, skip_serializing_if = "is_default_game_version")]
     pub game_version: GameVersion,
+    /// The run's game mode. Left out of the JSON for a standard run, so
+    /// standard reports stay byte-identical to ones written before it.
+    #[serde(default, skip_serializing_if = "is_standard_game_mode")]
+    pub game_mode: GameMode,
     pub policy: String,
     pub combat_budget: String,
     /// `won|lost|max_steps|livelock|empty_actions|not_implemented|rejected|policy_halt|panic|timeout`.
@@ -1083,6 +1097,28 @@ pub(crate) fn new_arena_run_manager(
     act1: Act1Choice,
     game_version: GameVersion,
 ) -> sts2_core::run_manager::RunManager {
+    new_arena_run_manager_in_mode(
+        seed,
+        character,
+        ascension,
+        act1,
+        game_version,
+        GameMode::Standard,
+    )
+}
+
+/// [`new_arena_run_manager`] for a run in `game_mode` (GH #1346 Dread).
+/// The mode is chained right after the build and seed, before Neow start
+/// and run setup roll anything, as the workbench does
+/// (`sts2-workbench/src/game.rs`). A standard mode is a no-op.
+pub(crate) fn new_arena_run_manager_in_mode(
+    seed: i32,
+    character: CharacterId,
+    ascension: u8,
+    act1: Act1Choice,
+    game_version: GameVersion,
+    game_mode: GameMode,
+) -> sts2_core::run_manager::RunManager {
     // GH #1359: the game build, chained where the PyO3 binding chains it —
     // straight after the factory, before Neow start (`with_game_version`
     // asserts the run has not started) and before act selection / run setup,
@@ -1096,6 +1132,7 @@ pub(crate) fn new_arena_run_manager(
     let mut rm = new_run_manager_for_character_with_ascension(seed, character, ascension)
         .with_game_version(game_version)
         .with_run_seed(u64::from(seed as u32))
+        .with_game_mode(game_mode)
         .with_neow_start();
     rm.run_state.set_agent_decisions();
     // GH #252 / #447 acquisition follow-up: full-belt potion rewards
@@ -1159,12 +1196,13 @@ pub fn run_cell(spec: &CellSpec) -> (ArenaRow, Vec<AuditRecord>) {
         // Neow start + deck-mutation flags + shared run setup, in the exact
         // PyO3 order the Python training env mirrors (G1). See
         // `new_arena_run_manager`.
-        let mut rm = new_arena_run_manager(
+        let mut rm = new_arena_run_manager_in_mode(
             spec_copy.seed,
             spec_copy.character,
             spec_copy.ascension,
             spec_copy.act1,
             spec_copy.game_version,
+            spec_copy.game_mode,
         );
         // NOTE: `interactive_potion_swap` (GH #252/#379) is deliberately NOT
         // set here — `new_arena_run_manager` already resolved it from
@@ -1319,6 +1357,7 @@ pub fn run_cell(spec: &CellSpec) -> (ArenaRow, Vec<AuditRecord>) {
                     ascension: spec.ascension,
                     act1: spec.act1.resolved_token(spec.seed, spec.game_version),
                     game_version: spec.game_version,
+                    game_mode: spec.game_mode,
                     policy: label,
                     combat_budget: spec.combat.token().to_string(),
                     outcome,
@@ -1360,6 +1399,7 @@ pub fn run_cell(spec: &CellSpec) -> (ArenaRow, Vec<AuditRecord>) {
                 ascension: spec.ascension,
                 act1: spec.act1.resolved_token(spec.seed, spec.game_version),
                 game_version: spec.game_version,
+                game_mode: spec.game_mode,
                 policy: label,
                 combat_budget: spec.combat.token().to_string(),
                 outcome: "panic".into(),
@@ -1591,6 +1631,7 @@ mod tests {
             livelock_stall_limit: DEFAULT_LIVELOCK_STALL_LIMIT,
             act1: Act1Choice::default(),
             game_version: GameVersion::default(),
+            game_mode: GameMode::Standard,
             audit: false,
             ablate: None,
         }
@@ -1810,6 +1851,7 @@ mod tests {
                 GameVersion::V0_111_0,
                 GameVersion::V0_113_0,
                 GameVersion::V0_114_0,
+                GameVersion::V0_115_0,
             ] {
                 let rm = new_arena_run_manager(
                     seed,
@@ -1857,6 +1899,43 @@ mod tests {
         let json = serde_json::to_string(&row).unwrap();
         assert!(json.contains(r#""game_version":"v0.111.0""#), "{json}");
         assert_eq!(serde_json::from_str::<ArenaRow>(&json).unwrap(), row);
+    }
+
+    /// GH #1346: a Dread cell builds a Dread run (the mode reaches the run
+    /// state, before Neow) and its row says so; a standard row leaves the
+    /// field out, so standard reports keep their old bytes.
+    #[test]
+    fn a_dread_cell_runs_a_dread_run_and_its_row_says_so() {
+        crate::rollout::ensure_content_installed();
+        let rm = new_arena_run_manager_in_mode(
+            5,
+            CharacterId::Ironclad,
+            10,
+            Act1Choice::default(),
+            GameVersion::V0_113_0,
+            GameMode::Dread,
+        );
+        assert_eq!(rm.run_state.game_mode, GameMode::Dread);
+
+        let (row, _) = run_cell(&CellSpec {
+            max_steps: 1,
+            ascension: 10,
+            game_version: GameVersion::V0_113_0,
+            game_mode: GameMode::Dread,
+            ..spec(5)
+        });
+        assert_ne!(row.outcome, "panic", "{row:?}");
+        assert_eq!(row.game_mode, GameMode::Dread);
+        let json = serde_json::to_string(&row).unwrap();
+        assert!(json.contains(r#""game_mode":"dread""#), "{json}");
+        assert_eq!(serde_json::from_str::<ArenaRow>(&json).unwrap(), row);
+
+        let (row, _) = run_cell(&CellSpec {
+            max_steps: 1,
+            ..spec(5)
+        });
+        let json = serde_json::to_string(&row).unwrap();
+        assert!(!json.contains("game_mode"), "{json}");
     }
 
     /// Each choice reaches the engine — the wiring test. `Roll` is covered

@@ -77,7 +77,6 @@ pub mod spec_index;
 
 // v0.111.0 card values / rarities / keywords / pools overlay (GH #793).
 pub mod v0111;
-mod v0115;
 
 // The C# pools in `GenerateAllCards()` order and the co-op generation pools
 // derived from them (GH #991).

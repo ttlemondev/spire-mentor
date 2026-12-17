@@ -1,6 +1,7 @@
 """Export the e2e student for the Rust port (the workbench brain): `ppo.e2e.export_wb`.
 
     PYTHONPATH=<pin>:python <python> -m ppo.e2e.export_wb weights CKPT OUT.e2ew
+    PYTHONPATH=<pin>:python <python> -m ppo.e2e.export_wb weights CKPT OUT.e2ew --value only
     PYTHONPATH=<pin>:python <python> -m ppo.e2e.export_wb fixtures CKPT OUT_DIR SEED [SEED ...]
 
 ``weights`` writes the policy half of a `save_checkpoint` file (no value
@@ -14,6 +15,16 @@ small columns, their absent values and offsets, the main column), the stamps
 (`name`, `shape`, `offset` in bytes from the start of the data). The Rust
 loader (`sts2-e2e`) refuses a header whose stamps differ from its embedded
 tables.
+
+``--value`` chooses what happens to the value half (`priv_id_gain` and
+`value.*`: the critic's `v_combat` and `v_run`, which the play-time combat
+search prices HP and potions with, GH #2150). ``none`` (the default) leaves
+it out and writes the same bytes as before the flag existed. ``with`` adds
+its tensors to the policy file (header `"part": "policy+value"`). ``only``
+writes them alone, under the same header stamps (`"part": "value"`): a file
+to ship next to a policy file exported from the same checkpoint, which the
+Rust `E2eNet::attach_value` adds to it after checking `source_sha256`, the
+net config and the layout. `E2eNet::from_bytes` refuses a value-only file.
 
 ``fixtures`` plays each seed with the greedy student (CPU fp32, the
 evaluation path: `make_student` + `E2EEnv`) and writes `OUT_DIR/<seed>.jsonl.gz`:
@@ -50,6 +61,12 @@ POLICY_CLASS_FIELDS = ("cls_tok", "cls_kind")
 POLICY_POOL_FIELDS = ("pool_tok", "pool_vid", "pool_w")
 ENV_MEMBER_FIELDS = ("mem_tok", "mem_class")
 ROW_SCALARS = ("is_combat", "dtype", "n_classes", "n_tok", "n_mem", "n_pool", "sctx_lo", "n_sctx")
+
+
+#: `export_weights`' `value`: what to do with the value half.
+VALUE_PARTS = ("none", "with", "only")
+#: The header's `part` for each of them (`none` writes no such key).
+_PART = {"with": "policy+value", "only": "value"}
 
 
 def _policy_tensor(name: str) -> bool:
@@ -91,11 +108,30 @@ def probe_header(meta: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def export_weights(ckpt: str, out: str, probe: str | None = None) -> dict[str, Any]:
+def export_weights(
+    ckpt: str, out: str, probe: str | None = None, value: str = "none"
+) -> dict[str, Any]:
+    """Write checkpoint `ckpt` as the `.e2ew` file `out` (the module docstring).
+
+    Args:
+        ckpt: A `save_checkpoint` file.
+        out: The file to write.
+        probe: A `ppo.e2e.probe` fit to embed in a policy file.
+        value: `"none"` (the policy half, as shipped), `"with"` (policy and
+            value half) or `"only"` (the value half alone).
+
+    Raises:
+        ValueError: An unknown `value`, or a probe for a value-only file.
+    """
     from . import net as N
 
+    if value not in VALUE_PARTS:
+        raise ValueError(f"value must be one of {VALUE_PARTS}, got {value!r}")
+    if value == "only" and probe is not None:
+        raise ValueError("the probe goes in the policy file, not in a value-only one")
     netm, cfg = N.load_checkpoint(ckpt, device="cpu")
-    items = [(k, v) for k, v in netm.state_dict().items() if _policy_tensor(k)]
+    state = netm.state_dict()
+    items = [] if value == "only" else [(k, v) for k, v in state.items() if _policy_tensor(k)]
     pmeta = None
     if probe is not None:
         from .probe import load_probe
@@ -104,6 +140,8 @@ def export_weights(ckpt: str, out: str, probe: str | None = None) -> dict[str, A
         if pmeta["dim"] != netm.cfg.dim:
             raise SystemExit(f"probe dim {pmeta['dim']} != net dim {netm.cfg.dim}")
         items += [(f"probe.{k}", v) for k, v in pm.state_dict().items()]
+    if value != "none":
+        items += [(k, v) for k, v in state.items() if not _policy_tensor(k)]
     tensors, blobs, off = [], [], 0
     for name, t in items:
         a = np.ascontiguousarray(t.detach().cpu().numpy().astype("<f4"))
@@ -128,6 +166,15 @@ def export_weights(ckpt: str, out: str, probe: str | None = None) -> dict[str, A
         "tensors": tensors,
         "data_bytes": off,
     }
+    if value != "none":
+        header["part"] = _PART[value]
+    # A net trained on another game mode says so (`STS2_E2E_GAME_MODE=dread` at export):
+    # a host tells Ironclad's Dread net from the Fool's, both v0.114.0, by this key. A
+    # standard net's header has no such key, so its bytes are what they always were.
+    from . import build as _build
+
+    if _build.GAME_MODES[0] != _build.GAME_MODE:
+        header["game_mode"] = _build.GAME_MODE
     hb = json.dumps(header, sort_keys=True).encode("utf-8")
     p = pathlib.Path(out)
     p.parent.mkdir(parents=True, exist_ok=True)
@@ -243,6 +290,12 @@ def main(argv: list[str] | None = None) -> int:
     w.add_argument("ckpt")
     w.add_argument("out")
     w.add_argument("--probe", help="a ppo.e2e.probe fit to embed (GH #1222)")
+    w.add_argument(
+        "--value",
+        choices=VALUE_PARTS,
+        default="none",
+        help="the value half (the critic): leave it out, add it, or write it alone (GH #2150)",
+    )
     fx = sub.add_parser("fixtures")
     fx.add_argument("ckpt")
     fx.add_argument("out_dir")
@@ -250,7 +303,7 @@ def main(argv: list[str] | None = None) -> int:
     fx.add_argument("--probe", help="also record the probe's estimate per decision")
     a = ap.parse_args(argv)
     if a.cmd == "weights":
-        print(json.dumps(export_weights(a.ckpt, a.out, a.probe)))
+        print(json.dumps(export_weights(a.ckpt, a.out, a.probe, a.value)))
         return 0
     from . import net as N
 

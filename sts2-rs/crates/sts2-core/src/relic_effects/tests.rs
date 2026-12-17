@@ -10933,3 +10933,58 @@ fn happy_flower_counts_before_the_turn_and_grants_early_on_v0114() {
     super::happy_flower::grant_turn_start_energy_early(&mut state);
     assert_eq!(state.player.energy, baseline + 1);
 }
+
+/// A v0.114.0 board the mod captured at a turn-start draw pick on the grant
+/// turn: C#'s `TurnsSeen` has already wrapped to 0 (`% 3`) and its
+/// `GrantEnergyThisTurn` waits for `AfterPlayerTurnStartEarly`, after the
+/// draw. The resume owes the +1 (GH #2001).
+#[test]
+#[serial_test::serial(global_registry)]
+fn an_imported_wrapped_happy_flower_grants_on_resume_v0114() {
+    ensure_installed();
+    for (kind, counter, grants) in [
+        (RelicKind::HappyFlower, 0, true),
+        (RelicKind::HappyFlower, 1, false),
+        (RelicKind::HappyFlower, 2, false),
+        (RelicKind::FakeHappyFlower, 0, true),
+        (RelicKind::FakeHappyFlower, 4, false),
+    ] {
+        let mut state = fresh_state_with_player(80, 80);
+        state.game_version = crate::GameVersion::V0_114_0;
+        give_player_relic(&mut state, kind);
+        state
+            .relics
+            .iter_mut()
+            .find(|r| r.kind == kind)
+            .unwrap()
+            .counter = counter;
+        let baseline = state.player.energy;
+        super::happy_flower::grant_turn_start_energy_early(&mut state);
+        assert_eq!(
+            state.player.energy,
+            baseline + i32::from(grants),
+            "{kind:?} at {counter}"
+        );
+    }
+}
+
+/// C# `DoomPower.DoomKill` → `CreatureCmd.Kill` zeroes the doomed player's HP
+/// outright, so Tungsten Rod and Buffer cannot leave them at 1 HP (GH #2148:
+/// three Spire Bench runs died in C# and lived on in Rust).
+#[test]
+#[serial_test::serial(global_registry)]
+fn doom_kills_the_player_past_tungsten_rod_and_buffer() {
+    ensure_installed();
+    let mut state = fresh_state_with_player(15, 75);
+    state.player.block = 21;
+    give_player_relic(&mut state, RelicKind::TungstenRod);
+    let player_uid = state.player.creature_uid.unwrap();
+    crate::card_effects::apply_power_to_creature(
+        &mut state,
+        player_uid,
+        crate::PowerKind::Buffer,
+        1,
+    );
+    crate::hooks::doom_kill(&mut state, crate::hooks::CreatureRef::Player);
+    assert_eq!(state.player.current_hp, 0);
+}

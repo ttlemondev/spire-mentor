@@ -333,6 +333,24 @@ pub fn play_ordering(card_id: CardId, character: Option<CharacterId>) -> i16 {
     play_ordering_base(card_id)
 }
 
+/// [`play_ordering`] for a card on build `version`: a card whose type or
+/// cost changed between builds takes the bucket of what it is there.
+/// Fear (Necrobinder) is a 1-cost attack (7 damage + 1 Vulnerable) up to
+/// v0.114.0 and a 1-cost Skill (2 Vulnerable, no damage) from v0.115.0
+/// (`decompiled/v0.115.0/.../Cards/Fear.cs`), so it moves from the
+/// costed-attack bucket (40) to the Necrobinder utility-skill one (20).
+#[must_use]
+pub fn play_ordering_in(
+    card_id: CardId,
+    character: Option<CharacterId>,
+    version: sts2_core::GameVersion,
+) -> i16 {
+    match card_id {
+        CardId::Fear if version >= sts2_core::GameVersion::V0_115_0 => 20,
+        _ => play_ordering(card_id, character),
+    }
+}
+
 /// Per-character priority override. Returns `Some(p)` when the
 /// `(character, card_id)` pair has a tuned override, `None` to fall
 /// through to [`play_ordering_base`]. Currently empty by design —
@@ -1464,7 +1482,7 @@ pub fn pick_rollout_action_incoming<R: Rng>(
         end_turn_priority,
         incoming,
         |id, ch| {
-            let base = play_ordering(id, ch);
+            let base = play_ordering_in(id, ch, state.game_version);
             (base, base != NEUTRAL_PRIORITY)
         },
     )
@@ -1517,7 +1535,7 @@ pub fn pick_rollout_action_learned_incoming<R: Rng>(
         |id, ch| {
             table.base(id, ch).map_or_else(
                 || {
-                    let base = play_ordering(id, ch);
+                    let base = play_ordering_in(id, ch, state.game_version);
                     (base, base != NEUTRAL_PRIORITY)
                 },
                 |p| (p, true),
@@ -1647,7 +1665,11 @@ pub fn heuristic_priorities_with(
                     .get(*hand_index as usize)
                     .and_then(|uid| state.cards.get(uid.0.get() as usize - 1))
                     .map_or(NEUTRAL_PRIORITY, |card| {
-                        let base = play_ordering(card.card_id, state.player.character);
+                        let base = play_ordering_in(
+                            card.card_id,
+                            state.player.character,
+                            state.game_version,
+                        );
                         play_card_priority(state, card, *target, base, &ctx)
                     })
             }
@@ -1818,7 +1840,7 @@ pub fn rollout_pricing(
                     .and_then(|uid| state.cards.get(uid.0.get() as usize - 1));
                 match card {
                     Some(card) => {
-                        let base = play_ordering(card.card_id, character);
+                        let base = play_ordering_in(card.card_id, character, state.game_version);
                         if base != NEUTRAL_PRIORITY {
                             covered += 1;
                         }
@@ -2194,7 +2216,7 @@ fn action_priority(state: &CombatState, action: &Action, ctx: &HpAwareCtx) -> i1
             let Some(card) = state.cards.get(idx) else {
                 return NEUTRAL_PRIORITY;
             };
-            let base = play_ordering(card.card_id, state.player.character);
+            let base = play_ordering_in(card.card_id, state.player.character, state.game_version);
             play_card_priority(state, card, *target, base, ctx)
         }
         Action::EndTurn => END_TURN_PRIORITY,
@@ -2338,7 +2360,9 @@ pub fn rollout_coverage_fraction(state: &CombatState, actions: &[Action]) -> f32
             let Some(card) = state.cards.get(idx) else {
                 continue;
             };
-            if play_ordering(card.card_id, state.player.character) != NEUTRAL_PRIORITY {
+            if play_ordering_in(card.card_id, state.player.character, state.game_version)
+                != NEUTRAL_PRIORITY
+            {
                 covered = covered.saturating_add(1);
             }
         }
@@ -2605,6 +2629,27 @@ pub enum RolloutPolicyKind {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Fear is a costed attack up to v0.114.0 and a 1-cost Vulnerable skill
+    /// from v0.115.0 (the decomps' `Fear.cs`): its bucket follows the build.
+    #[test]
+    fn fear_is_a_skill_from_v0115() {
+        use sts2_core::GameVersion as G;
+        let ch = Some(CharacterId::Necrobinder);
+        for v in [G::V0_111_0, G::V0_113_0, G::V0_114_0] {
+            assert_eq!(play_ordering_in(CardId::Fear, ch, v), 40, "{v:?}");
+        }
+        assert_eq!(play_ordering_in(CardId::Fear, ch, G::V0_115_0), 20);
+        assert_eq!(
+            play_ordering_in(CardId::Fear, ch, G::V0_115_0),
+            play_ordering(CardId::Seance, ch),
+        );
+        // Every other card keeps its build-free bucket.
+        assert_eq!(
+            play_ordering_in(CardId::Bash, None, G::V0_115_0),
+            play_ordering(CardId::Bash, None)
+        );
+    }
 
     #[test]
     fn play_ordering_known_buckets() {

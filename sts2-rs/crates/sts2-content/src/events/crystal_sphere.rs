@@ -95,6 +95,24 @@ impl CrystalSphereItemKind {
         }
     }
 
+    /// The item's texture name (`TexturePath`'s file name), which is how
+    /// the screen tells items apart.
+    #[must_use]
+    pub const fn texture(self) -> &'static str {
+        match self {
+            Self::Relic => "crystal_sphere_relic",
+            Self::Potion(PotionRarity::Rare) => "crystal_sphere_rare_potion",
+            Self::Potion(PotionRarity::Uncommon) => "crystal_sphere_uncommon_potion",
+            Self::Potion(_) => "crystal_sphere_common_potion",
+            Self::CardReward(CardRarity::Rare) => "crystal_sphere_rare_card_reward",
+            Self::CardReward(CardRarity::Uncommon) => "crystal_sphere_uncommon_card_reward",
+            Self::CardReward(_) => "crystal_sphere_common_card_reward",
+            Self::Curse => "crystal_sphere_curse",
+            Self::Gold { big: true } => "crystal_sphere_big_gold",
+            Self::Gold { big: false } => "crystal_sphere_gold",
+        }
+    }
+
     /// The item's class: what a cleared cell showing a piece of it looks
     /// like on screen, whatever its rarity or size.
     #[must_use]
@@ -435,7 +453,24 @@ pub(super) fn add_curse_to_deck(state: &mut RunState, curse: CardId) {
 /// minigame after paying, and `PlayMinigame` → `CompleteMinigame` →
 /// `OneOffSynchronizer.OfferCrystalSphereRewards` turns `_revealed` into the
 /// reward set.
-pub(super) fn play_headless_and_offer(state: &mut RunState, rng: &mut Rng, divinations: u32) {
+///
+/// On a [`RunState::crystal_sphere_screen`] run nothing is played: the
+/// divination is parked on [`RunState::pending_crystal_sphere`] for the
+/// player's clicks ([`click_pending`]), and this returns `true` (the event
+/// stays open until the last click).
+pub(super) fn play_headless_and_offer(
+    state: &mut RunState,
+    rng: &mut Rng,
+    divinations: u32,
+) -> bool {
+    if state.crystal_sphere_screen {
+        state.pending_crystal_sphere = Some(sts2_core::runstate::PendingCrystalSphere {
+            rng: rng.clone(),
+            divinations,
+            clicks: Vec::new(),
+        });
+        return true;
+    }
     let mut game = CrystalSphereMinigame::new(rng, divinations);
     game.set_tool(CrystalSphereTool::Big);
     if state.crystal_sphere_digger {
@@ -454,6 +489,126 @@ pub(super) fn play_headless_and_offer(state: &mut RunState, rng: &mut Rng, divin
         }
     }
     offer_rewards(state, rng, game.revealed());
+    false
+}
+
+/// The pending divination's minigame, rebuilt: a fresh minigame on the
+/// parked `Rng` with the clicks so far replayed. Returns it with the event
+/// `Rng` as the minigame left it.
+fn rebuild_pending(state: &RunState) -> Option<(CrystalSphereMinigame, Rng)> {
+    let pending = state.pending_crystal_sphere.as_ref()?;
+    let mut rng = pending.rng.clone();
+    let mut game = CrystalSphereMinigame::new(&mut rng, pending.divinations);
+    for &(x, y, big) in &pending.clicks {
+        game.set_tool(tool(big));
+        let _ = game.cell_clicked(i32::from(x), i32::from(y));
+    }
+    Some((game, rng))
+}
+
+const fn tool(big: bool) -> CrystalSphereTool {
+    if big {
+        CrystalSphereTool::Big
+    } else {
+        CrystalSphereTool::Small
+    }
+}
+
+/// The fogged cells of the pending divination, rows top to bottom and cells
+/// left to right (the screen's order). Empty when none is pending.
+#[must_use]
+pub fn pending_hidden_cells(state: &RunState) -> Vec<(u8, u8)> {
+    let Some((game, _)) = rebuild_pending(state) else {
+        return Vec::new();
+    };
+    (0..GRID_SIZE)
+        .flat_map(|y| (0..GRID_SIZE).map(move |x| (x, y)))
+        .filter(|&(x, y)| game.is_hidden(x, y))
+        .map(|(x, y)| (x as u8, y as u8))
+        .collect()
+}
+
+/// One click on the pending divination (`CellClicked` after `SetTool`, as
+/// the referee's `crystal_sphere_click`). `None` refuses it: no divination
+/// pending, a cell off the grid, or one already clear (only fogged cells
+/// take a click, `NCrystalSphereCell.cs:102`); nothing is spent. Otherwise
+/// whether it was the last divination: then the rewards are offered on the
+/// event `Rng` and the event is closed.
+pub fn click_pending(state: &mut RunState, x: u8, y: u8, big: bool) -> Option<bool> {
+    let (mut game, mut rng) = rebuild_pending(state)?;
+    let (cx, cy) = (i32::from(x), i32::from(y));
+    if cx >= GRID_SIZE || cy >= GRID_SIZE || !game.is_hidden(cx, cy) || game.divinations() == 0 {
+        return None;
+    }
+    game.set_tool(tool(big));
+    click(state, &mut game, cx, cy);
+    if game.divinations() > 0 {
+        if let Some(pending) = state.pending_crystal_sphere.as_mut() {
+            pending.clicks.push((x, y, big));
+        }
+        return Some(false);
+    }
+    state.pending_crystal_sphere = None;
+    offer_rewards(state, &mut rng, game.revealed());
+    state.exit_event_room();
+    Some(true)
+}
+
+/// A cleared cell's piece of an item, as the screen draws it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SpherePiece {
+    /// The item's texture name (`crystal_sphere_relic`, ...).
+    pub kind: &'static str,
+    /// The cell's offset from the item's top-left cell.
+    pub part: (i32, i32),
+    /// The item's size.
+    pub size: (i32, i32),
+}
+
+/// What the Crystal Sphere screen shows of the pending divination (C#
+/// `RunSimulator.CrystalSphereState`): the divinations left and at the
+/// start, and per cell (rows top to bottom) whether it is fogged and, if
+/// clear, the piece of the item drawn there. Nothing about what lies under
+/// the fog.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SphereScreen {
+    /// `DivinationCount`.
+    pub divinations_left: u32,
+    /// The count the minigame started with.
+    pub divinations_total: u32,
+    /// `(x, y, hidden, piece)`.
+    pub cells: Vec<(i32, i32, bool, Option<SpherePiece>)>,
+}
+
+/// The pending divination's screen, or `None`.
+#[must_use]
+pub fn pending_screen(state: &RunState) -> Option<SphereScreen> {
+    let total = state.pending_crystal_sphere.as_ref()?.divinations;
+    let (game, _) = rebuild_pending(state)?;
+    let mut cells = Vec::new();
+    for y in 0..GRID_SIZE {
+        for x in 0..GRID_SIZE {
+            let hidden = game.is_hidden(x, y);
+            let piece = if hidden {
+                None
+            } else {
+                game.item_at[x as usize][y as usize].map(|i| {
+                    let item = game.items[usize::from(i)];
+                    SpherePiece {
+                        kind: item.kind.texture(),
+                        part: (x - item.position.0, y - item.position.1),
+                        size: item.kind.size(),
+                    }
+                })
+            };
+            cells.push((x, y, hidden, piece));
+        }
+    }
+    Some(SphereScreen {
+        divinations_left: game.divinations(),
+        divinations_total: total,
+        cells,
+    })
 }
 
 /// One played click, with `RevealItem`'s side effect.
@@ -564,10 +719,29 @@ fn offer_rewards(state: &mut RunState, rng: &mut Rng, revealed: &[CrystalSphereI
         .collect();
     let mut slots: Vec<Option<(SphereReward, Option<CardRarity>)>> =
         rewards.into_iter().map(Some).collect();
+    // On a reward-screen run the set is offered, not collected (GH #2135):
+    // gold, potions and the relic wait on the screen in this order.
+    let screen = state.reward_screen;
     for i in rewards_set_order(&keys) {
         let Some((reward, card_rarity)) = slots[i].take() else {
             continue;
         };
+        if screen {
+            use sts2_core::runstate::ScreenReward;
+            let item = match &reward {
+                SphereReward::Gold(amount) => Some(ScreenReward::Gold(*amount)),
+                SphereReward::Potion(Some(kind)) => Some(ScreenReward::Potion(*kind)),
+                SphereReward::Relic(Some(id)) => Some(ScreenReward::Relic {
+                    relic: *id,
+                    is_wax: false,
+                }),
+                _ => None,
+            };
+            if let Some(item) = item {
+                state.pending_reward_set.push(item);
+                continue;
+            }
+        }
         match reward {
             SphereReward::Gold(amount) => state.gain_gold(amount),
             SphereReward::Potion(Some(kind)) => {

@@ -16,7 +16,7 @@ import pytest
 import uvicorn
 from spire_bench.client import BenchError, SpireBench, VecEnv, random_action
 from spire_bench.episode import Episode, Limits
-from spire_bench.gateway import Bench, Config, create_app
+from spire_bench.gateway import HOST_BYTES, Bench, Config, _max_workers, create_app
 from spire_bench.keys import episode_key
 from spire_bench.scoring import score, wilson
 from spire_bench.verify import _check_outcome, _trigger_shape, verify, verify_all
@@ -32,6 +32,7 @@ def gateway(tmp_path: Path, **overrides: Any) -> Iterator[tuple[str, Config]]:
         decision_deadline=overrides.pop("decision_deadline", 600.0),
         run_deadline=overrides.pop("run_deadline", 3600.0),
         max_invalid=overrides.pop("max_invalid", 20),
+        max_rounds=overrides.pop("max_rounds", 100),
     )
     config = overrides.pop("config", None) or Config(
         season_key=SEASON_KEY,
@@ -170,6 +171,30 @@ def _first_legal(state: dict) -> dict:
 
 
 @pytestmark_oracle
+@pytest.mark.parametrize("protocol", ["0.2", "0.3"])
+def test_both_receipt_digests_verify_and_the_observation_arrives_intact(
+    tmp_path, monkeypatch, protocol
+):
+    """0.3 hashes the host's reply line, 0.2 a canonical re-encoding: verify
+    replays a transcript of either. The spliced, gzipped observation the
+    agent receives is the reply the host sent."""
+    import spire_bench.episode as episode_mod
+
+    monkeypatch.setattr(episode_mod, "PROTOCOL_VERSION", protocol)
+    with gateway(tmp_path) as (url, config):
+        env = VecEnv(SpireBench(url, "tok-alpha"), "Ironclad", 0, 1)
+        (first,) = env.reset()
+        assert first is not None and first["legal_actions"]
+        _play_out(env, random.Random(2))
+        receipts = env.receipts()
+    (path,) = (config.state_dir / "transcripts").glob("*.jsonl")
+    assert json.loads(path.read_text(encoding="utf-8").splitlines()[0])["protocol"] == protocol
+    got = asyncio.run(verify(path, SEASON_KEY))
+    assert got["ok"], got
+    assert {got["episode_id"]: got["fingerprint"]} == receipts
+
+
+@pytestmark_oracle
 def test_a_resent_action_gets_the_same_reply_and_a_stale_seq_is_refused(tmp_path):
     with gateway(tmp_path) as (url, _):
         bench = SpireBench(url, "tok-alpha")
@@ -232,6 +257,35 @@ def test_an_agent_that_goes_silent_loses_at_the_decision_deadline(tmp_path):
 
 
 @pytestmark_oracle
+def test_a_fight_past_the_round_cap_is_lost_as_a_stalemate(tmp_path):
+    # The game has no round limit, and a deck that can only block against an
+    # enemy it cannot kill never ends. Cap 1: the second round's first turn
+    # ends the episode, and verify replays the claim.
+    with gateway(tmp_path, max_rounds=1) as (url, config):
+        bench = SpireBench(url, "tok-alpha")
+        (ep,) = bench.start("Ironclad", 0)
+        r, rnd = ep, random.Random(0)
+        for _ in range(500):
+            if r["status"] != "running":
+                break
+            obs = r["observation"]
+            if obs["decision"] == "combat_play":
+                assert obs["round"] == 1
+                action = {"action": "end_turn"}
+            else:
+                action = random_action(obs, rnd)
+            (r,) = bench.step([{"episode_id": ep["episode_id"], "seq": r["seq"], **action}])
+        assert r["status"] == "lost" and r["outcome"]["reason"] == "stalemate", r.get("outcome")
+        assert r["observation"]["decision"] == "combat_play" and r["observation"]["round"] == 2
+        assert bench.info()["max_rounds"] == 1
+    (path,) = (config.state_dir / "transcripts").glob("*.jsonl")
+    rows = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+    assert rows[0]["limits"]["max_rounds"] == 1
+    got = asyncio.run(verify(path, SEASON_KEY))
+    assert got["ok"] and got["fingerprint"] == r["fingerprint"], got
+
+
+@pytestmark_oracle
 def test_tokens_episodes_and_worker_slots_are_enforced(tmp_path):
     with gateway(tmp_path, max_workers=2) as (url, _):
         with pytest.raises(BenchError) as exc:
@@ -251,6 +305,65 @@ def test_tokens_episodes_and_worker_slots_are_enforced(tmp_path):
         with pytest.raises(BenchError) as exc:
             alpha.start("Watcher", 0)
         assert exc.value.status == 400
+
+
+@pytestmark_oracle
+def test_a_transcript_and_its_key_give_back_what_the_agent_saw(tmp_path):
+    """The conformance suite's recording, from a revealed transcript."""
+    from spire_bench.replay_loader import record_transcript
+
+    rnd = random.Random(4)
+    seen, taken = [], []
+    with gateway(tmp_path) as (url, config):
+        env = VecEnv(SpireBench(url, "tok-alpha"), "Ironclad", 0, 1)
+        (obs,) = env.reset()
+        for _ in range(12):
+            assert obs is not None
+            action = random_action(obs, rnd)
+            seen.append(obs)
+            taken.append(action)
+            (obs,) = env.step([action])
+        seen.append(obs)
+    (path,) = (config.state_dir / "transcripts").glob("*.jsonl")
+    start, recording = record_transcript(path, episode_key(SEASON_KEY, "alpha", 0))
+    assert start["character"] == "Ironclad" and len(start["rng_key"]) == 64
+
+    def bare(view: dict) -> dict:
+        return {k: v for k, v in view.items() if k != "seq"}
+
+    assert [bare(step.observation) for step in recording] == [bare(o) for o in seen]
+    assert [step.action for step in recording[:-1]] == [
+        {"action": a["action"], "args": a.get("args") or {}} for a in taken
+    ]
+    assert recording[-1].action is None
+
+
+@pytestmark_oracle
+def test_a_season_with_a_fixed_count_starts_no_more_episodes(tmp_path):
+    with gateway(tmp_path, season_episodes=2) as (url, _):
+        alpha, beta = SpireBench(url, "tok-alpha"), SpireBench(url, "tok-beta")
+        with pytest.raises(BenchError) as exc:
+            alpha.start("Ironclad", 0, count=3)  # nothing starts
+        assert exc.value.status == 409
+        assert len(alpha.start("Ironclad", 0, count=2)) == 2
+        with pytest.raises(BenchError) as exc:
+            alpha.start("Ironclad", 0)
+        assert exc.value.status == 409
+        assert "0 left for Ironclad A0" in str(exc.value)
+        # The count is per agent, character and ascension.
+        assert len(beta.start("Ironclad", 0)) == 1
+        assert len(alpha.start("Silent", 0, count=2)) == 2
+        assert len(alpha.start("Ironclad", 1)) == 1
+        with pytest.raises(BenchError) as exc:
+            alpha.start("Silent", 0)
+        assert exc.value.status == 409
+    # A restarted server still knows what each entry started.
+    with gateway(tmp_path, season_episodes=2) as (url, _):
+        alpha = SpireBench(url, "tok-alpha")
+        with pytest.raises(BenchError) as exc:
+            alpha.start("Ironclad", 0)
+        assert exc.value.status == 409
+        assert len(alpha.start("Ironclad", 1)) == 1
 
 
 @pytestmark_oracle
@@ -275,6 +388,19 @@ def test_a_dev_server_hands_out_the_listed_episode_numbers(tmp_path):
         )["episode_no"]
         == 7
     )
+
+
+@pytestmark_oracle
+def test_a_shard_numbers_episodes_by_its_stride_and_resumes_on_it(tmp_path):
+    """Shard 1 of 3 hands out 1, 4, 7, ...: together the shards play the
+    episodes (and dice) one process would, and a restart keeps the stride."""
+    with gateway(tmp_path, shard=1, shards=3, max_workers=4) as (url, _):
+        alpha = SpireBench(url, "tok-alpha")
+        ids = [e["episode_id"] for e in alpha.start("Ironclad", 0, count=2)]
+        assert ids == ["SB-alpha-000001", "SB-alpha-000004"]
+    with gateway(tmp_path, shard=1, shards=3, max_workers=4) as (url, _):
+        (e,) = SpireBench(url, "tok-alpha").start("Ironclad", 0)
+        assert e["episode_id"] == "SB-alpha-000007"
 
 
 def test_episodes_a_previous_server_left_running_are_void(tmp_path):
@@ -302,9 +428,10 @@ class _CrashingWorker:
     def __init__(self) -> None:
         self.closed = False
 
-    async def send(self, cmd: dict) -> dict:
+    async def send_raw(self, cmd: dict) -> tuple[dict, bytes]:
         if cmd["cmd"] == "start_run":
-            return {"type": "decision", "decision": "map_select", "legal_actions": []}
+            reply = {"type": "decision", "decision": "map_select", "legal_actions": []}
+            return reply, json.dumps(reply).encode()
         raise WorkerError("host exited", "exited")
 
     async def close(self) -> None:
@@ -357,7 +484,9 @@ def test_a_claimed_outcome_must_follow_from_the_replay():
     mid = {"type": "decision", "decision": "combat_play"}
     err = {"type": "error", "code": "invalid"}
     fault = {"type": "referee_fault"}
-    header = {"limits": {"max_invalid": 2}}
+    header = {"limits": {"max_invalid": 2, "max_rounds": 3}}
+    round3 = {"type": "decision", "decision": "combat_play", "round": 3}
+    round4 = {"type": "decision", "decision": "combat_play", "round": 4}
     start = {"cmd": {"cmd": "start_run"}}
     act = {"cmd": {"cmd": "action", "action": "end_turn"}}
 
@@ -373,6 +502,7 @@ def test_a_claimed_outcome_must_follow_from_the_replay():
         check("lost", "game_over", [mid, over_lost]),
         check("lost", "decision_deadline", [mid, mid]),
         check("lost", "invalid_actions", [mid, mid, err, err]),
+        check("lost", "stalemate", [mid, round3, round4]),
         check("lost", "referee_fault_during_action", [mid, fault], trigger=act["cmd"]),
         check("lost", "worker_error_during_action", [mid], trigger=act["cmd"], failed=True),
         check("void", "worker_error", [], commands=[]),
@@ -394,6 +524,8 @@ def test_a_claimed_outcome_must_follow_from_the_replay():
         check(
             "lost", "worker_error_during_action", [mid, over_won], trigger=act["cmd"], failed=True
         ),
+        check("lost", "stalemate", [mid, round3]),
+        check("lost", "stalemate", [mid, round4, round4]),
         check("lost", "made_up", [mid]),
         check("void", "worker_error", [mid]),
         check("void", "referee_fault", [mid, fault]),
@@ -423,3 +555,13 @@ def test_a_restart_keeps_an_outcome_the_transcript_already_holds(tmp_path):
         (state / "transcripts" / "SB-alpha-000000.jsonl").read_text(encoding="utf-8").splitlines()
     )
     assert len(lines) == 2  # no second end row
+
+
+def test_auto_max_workers_follows_free_memory(monkeypatch):
+    import spire_bench.gateway as gw
+
+    assert _max_workers(12) == 12
+    monkeypatch.setattr(gw, "available_memory", lambda: gw.RESERVE_BYTES + 30 * HOST_BYTES)
+    assert _max_workers("auto") == 30
+    monkeypatch.setattr(gw, "available_memory", lambda: None)
+    assert _max_workers("auto") == 8

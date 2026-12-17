@@ -302,6 +302,144 @@ impl DotNetRandom {
     }
 }
 
+// --------------------------------------------------------------------------
+// Referee keyed RNG (GH #2131): the Rust twin of
+// `sts2-pycli/src/Sts2Headless/RefereeRng.cs`.
+//
+// A Spire Bench referee draws every gameplay random number from the episode
+// key instead of the game's generator. Each stream keeps its seed as a public
+// label and its counter; draw `n` (the counter after the increment) is
+// `HMAC-SHA256(stream_key, n as i64 LE)`, first 8 bytes as a LE u64, where
+// `stream_key = HMAC-SHA256(episode_key, seed LE)`: 8 bytes from v0.111.0
+// on, the low 4 bytes on v0.107.1. Every `Rng.Next*` maps the draw exactly
+// as `MegaRandom` maps its own, so arming a key changes the dice and nothing
+// else.
+// --------------------------------------------------------------------------
+
+use std::cell::RefCell;
+use std::sync::Arc;
+
+use sha2::{Digest, Sha256};
+
+/// HMAC-SHA256 with its key's padded blocks already absorbed.
+#[derive(Clone)]
+struct Hmac {
+    inner: Sha256,
+    outer: Sha256,
+}
+
+impl Hmac {
+    fn new(key: &[u8]) -> Self {
+        let mut block = [0u8; 64];
+        if key.len() > 64 {
+            block[..32].copy_from_slice(&Sha256::digest(key));
+        } else {
+            block[..key.len()].copy_from_slice(key);
+        }
+        let mut inner = Sha256::new();
+        inner.update(block.map(|b| b ^ 0x36));
+        let mut outer = Sha256::new();
+        outer.update(block.map(|b| b ^ 0x5c));
+        Self { inner, outer }
+    }
+
+    fn mac(&self, message: &[u8]) -> [u8; 32] {
+        let mut inner = self.inner.clone();
+        inner.update(message);
+        let mut outer = self.outer.clone();
+        outer.update(inner.finalize());
+        outer.finalize().into()
+    }
+}
+
+/// HMAC-SHA256 of `message` under `key`.
+#[must_use]
+pub fn hmac_sha256(key: &[u8], message: &[u8]) -> [u8; 32] {
+    Hmac::new(key).mac(message)
+}
+
+/// The armed episode: its key and the label width of its build.
+#[derive(Clone)]
+struct EpisodeArm {
+    key: Hmac,
+    label_bytes: usize,
+}
+
+thread_local! {
+    static ARMED: RefCell<Option<EpisodeArm>> = const { RefCell::new(None) };
+}
+
+/// Arms (or with `None` disarms) the referee episode key on this thread.
+///
+/// Every [`Rng`] built from a seed on this thread while a key is armed
+/// draws from the key; streams built before keep the game generator, so
+/// arm before the run is created. Search streams
+/// ([`Rng::from_search_seed`]) are never keyed. The key is per thread
+/// because the C# host is one process per episode; a run stepped on
+/// several threads must arm each of them.
+pub fn arm_referee_key(key: Option<[u8; 32]>, version: crate::GameVersion) {
+    let arm = key.map(|k| EpisodeArm {
+        key: Hmac::new(&k),
+        label_bytes: if version >= crate::GameVersion::V0_111_0 {
+            8
+        } else {
+            4
+        },
+    });
+    ARMED.with(|a| *a.borrow_mut() = arm);
+}
+
+/// Whether a referee key is armed on this thread.
+#[must_use]
+pub fn referee_key_armed() -> bool {
+    ARMED.with(|a| a.borrow().is_some())
+}
+
+/// One keyed stream: `HMAC(episode_key, label)` ready to draw.
+#[derive(Clone)]
+pub struct KeyedStream {
+    stream_key: [u8; 32],
+    mac: Hmac,
+}
+
+impl KeyedStream {
+    /// The keyed stream for `seed` if a key is armed on this thread.
+    fn for_seed(seed: u64) -> Option<Arc<Self>> {
+        ARMED.with(|a| {
+            a.borrow().as_ref().map(|arm| {
+                let label = seed.to_le_bytes();
+                let stream_key = arm.key.mac(&label[..arm.label_bytes]);
+                Arc::new(Self {
+                    stream_key,
+                    mac: Hmac::new(&stream_key),
+                })
+            })
+        })
+    }
+
+    /// Draw number `counter`: the MAC's first 8 bytes, little-endian.
+    #[inline]
+    fn draw(&self, counter: u32) -> u64 {
+        let mac = self.mac.mac(&i64::from(counter).to_le_bytes());
+        u64::from_le_bytes(mac[..8].try_into().expect("8 bytes"))
+    }
+}
+
+impl PartialEq for KeyedStream {
+    fn eq(&self, other: &Self) -> bool {
+        self.stream_key == other.stream_key
+    }
+}
+
+impl Eq for KeyedStream {}
+
+impl core::fmt::Debug for KeyedStream {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        // The stream key is derived from the secret: never print it.
+        f.write_str("KeyedStream(..)")
+    }
+}
+
 /// High-level RNG wrapper that mirrors Python's `Rng` class.
 ///
 /// Holds the underlying `DotNetRandom` plus a public counter so callers
@@ -316,9 +454,36 @@ pub struct Rng {
     seed: u64,
     base: MegaRandom,
     counter: u32,
+    /// The referee's keyed stream (GH #2131), set when this `Rng` was built
+    /// while an episode key was armed ([`arm_referee_key`]). `None` draws
+    /// from `base` as the game does.
+    keyed: Option<Arc<KeyedStream>>,
 }
 
 impl Rng {
+    /// The next 64 raw bits: the game generator's, or the keyed stream's at
+    /// the current counter (callers bump the counter first, as C# does).
+    #[inline]
+    fn draw_u64(&mut self) -> u64 {
+        match &self.keyed {
+            None => self.base.next_u64(),
+            Some(k) => k.draw(self.counter),
+        }
+    }
+
+    /// [`MegaRandom::sample`] on [`Self::draw_u64`]: the top 53 bits as a
+    /// `[0, 1)` double.
+    #[inline]
+    fn draw_f64(&mut self) -> f64 {
+        (self.draw_u64() >> 11) as f64 * 1.110_223_024_625_156_5e-16
+    }
+
+    /// Whether this stream draws from the referee key.
+    #[must_use]
+    pub fn is_keyed(&self) -> bool {
+        self.keyed.is_some()
+    }
+
     /// Construct an unnamed RNG from `seed` (counter starts at 0).
     ///
     /// v0.107.1: the seed is zero-extended `u32 -> u64` and fed to
@@ -337,6 +502,7 @@ impl Rng {
             seed,
             base: MegaRandom::new(seed),
             counter: 0,
+            keyed: KeyedStream::for_seed(seed),
         }
     }
 
@@ -350,6 +516,7 @@ impl Rng {
             seed: 0,
             base: MegaRandom::placeholder(),
             counter: 0,
+            keyed: None,
         }
     }
 
@@ -371,6 +538,9 @@ impl Rng {
             // seed feeds it directly (no separate non-parity warmup needed).
             base: MegaRandom::new(seed),
             counter: 0,
+            // Search streams are never keyed: they are the searcher's own
+            // dice, not the game's.
+            keyed: None,
         }
     }
 
@@ -442,6 +612,12 @@ impl Rng {
             self.counter,
             target_count
         );
+        if self.keyed.is_some() {
+            // Keyed draws are a function of the counter alone, so skipping
+            // ahead is setting it (RefereeRng.cs FastForwardPrefix).
+            self.counter = target_count;
+            return;
+        }
         while self.counter < target_count {
             self.counter += 1;
             // v0.107.1: C# FastForwardCounter replays `_random.NextInt()`; every
@@ -487,7 +663,7 @@ impl Rng {
         // for both the small (`NextInner(int)`) and large (`NextInner(long)`)
         // branches — a single `sample()` per draw, no special large-range path
         // (MegaRandom dropped System.Random's GetSampleForLargeRange).
-        let scaled = (self.base.sample() * (range_size as f64)) as i64;
+        let scaled = (self.draw_f64() * (range_size as f64)) as i64;
         (scaled + i64::from(low)) as i32
     }
 
@@ -512,7 +688,7 @@ impl Rng {
     /// (`DoubleToInt64Bits(__result)`).
     pub fn next_double(&mut self) -> f64 {
         self.counter += 1;
-        let sample = self.base.sample();
+        let sample = self.draw_f64();
         if rng_trace_enabled() {
             eprintln!(
                 "RNGTRACE seed={} ctr={} max=dbl r={}",
@@ -527,7 +703,7 @@ impl Rng {
     /// Uniform `[0, upper)` float. Increments counter by 1.
     pub fn next_float(&mut self, upper: f64) -> f64 {
         self.counter += 1;
-        self.base.sample() * upper
+        self.draw_f64() * upper
     }
 
     /// C# `Rng.NextFloat()` (Rng.cs:146-165): `(float)(NextDouble() * 1.0 +
@@ -537,7 +713,7 @@ impl Rng {
     #[allow(clippy::cast_possible_truncation)]
     pub fn next_float_f32(&mut self) -> f32 {
         self.counter += 1;
-        self.base.sample() as f32
+        self.draw_f64() as f32
     }
 
     /// C# `Rng.NextFloat(max)` = `NextFloat(0f, max)`:
@@ -545,14 +721,14 @@ impl Rng {
     #[allow(clippy::cast_possible_truncation)]
     pub fn next_float_f32_max(&mut self, max: f32) -> f32 {
         self.counter += 1;
-        (self.base.sample() * f64::from(max)) as f32
+        (self.draw_f64() * f64::from(max)) as f32
     }
 
     /// Uniform `[low, high)` float. Increments counter by 1.
     pub fn next_float_range(&mut self, low: f64, high: f64) -> f64 {
         assert!(low <= high, "low must be <= high");
         self.counter += 1;
-        low + self.base.sample() * (high - low)
+        low + self.draw_f64() * (high - low)
     }
 
     /// Fisher–Yates in-place shuffle. Counter increments by `n - 1`
@@ -587,7 +763,7 @@ impl Rng {
     /// counter +1.
     pub fn next_unsigned_long(&mut self) -> u64 {
         self.counter += 1;
-        self.base.next_u64()
+        self.draw_u64()
     }
 
     /// C# `ListExtensions.UnstableShuffle` for game build `version`.
@@ -1004,5 +1180,123 @@ mod tests {
         for _ in 0..50 {
             assert_eq!(a.next_int(0, 1_000), b.next_int(0, 1_000));
         }
+    }
+
+    // ---- Referee keyed RNG (GH #2131) ----------------------------------
+    // Vectors from Python's `hmac` (an independent HMAC), with the formula
+    // of `RefereeRng.cs`: episode key bytes 0..32, seed 0x0123456789ABCDEF.
+
+    const KEY: [u8; 32] = {
+        let mut k = [0u8; 32];
+        let mut i = 0;
+        while i < 32 {
+            k[i] = i as u8;
+            i += 1;
+        }
+        k
+    };
+    const SEED: u64 = 0x0123_4567_89AB_CDEF;
+
+    fn keyed(version: crate::GameVersion) -> Rng {
+        arm_referee_key(Some(KEY), version);
+        let rng = Rng::from_seed(SEED);
+        arm_referee_key(None, version);
+        rng
+    }
+
+    #[test]
+    fn hmac_sha256_matches_rfc4231_case_2() {
+        let mac = hmac_sha256(b"Jefe", b"what do ya want for nothing?");
+        assert_eq!(
+            mac,
+            [
+                0x5b, 0xdc, 0xc1, 0x46, 0xbf, 0x60, 0x75, 0x4e, 0x6a, 0x04, 0x24, 0x26, 0x08, 0x95,
+                0x75, 0xc7, 0x5a, 0x00, 0x3f, 0x08, 0x9d, 0x27, 0x39, 0x83, 0x9d, 0xec, 0x58, 0xb9,
+                0x64, 0xec, 0x38, 0x43
+            ]
+        );
+    }
+
+    #[test]
+    fn keyed_draws_match_the_referee_formula() {
+        let mut r = keyed(crate::GameVersion::V0_111_0);
+        assert!(r.is_keyed());
+        assert_eq!(
+            [
+                r.next_unsigned_long(),
+                r.next_unsigned_long(),
+                r.next_unsigned_long()
+            ],
+            [
+                0x34b8_0624_fdd3_fece,
+                0xce98_b712_fed0_0750,
+                0x2cde_f053_2a46_fc14
+            ]
+        );
+        assert_eq!(r.counter(), 3);
+    }
+
+    #[test]
+    fn v0107_streams_key_on_a_four_byte_label() {
+        let mut r = keyed(crate::GameVersion::V0_107_1);
+        assert_eq!(
+            [
+                r.next_unsigned_long(),
+                r.next_unsigned_long(),
+                r.next_unsigned_long()
+            ],
+            [
+                0x4f06_ee21_6a90_a804,
+                0xc8e1_47c4_2b1c_36de,
+                0x523a_6c77_f740_c3b1
+            ]
+        );
+    }
+
+    #[test]
+    fn keyed_ranges_map_like_megarandom() {
+        // Draw 1 -> NextInt(10) == 2, draw 2 -> NextBool (ToInt(2) == 0) false.
+        let mut r = keyed(crate::GameVersion::V0_111_0);
+        assert_eq!(r.next_int(0, 9), 2);
+        assert!(!r.next_bool());
+    }
+
+    #[test]
+    fn keyed_fast_forward_sets_the_counter_without_drawing() {
+        let mut r = keyed(crate::GameVersion::V0_111_0);
+        r.fast_forward_counter(2);
+        assert_eq!(r.counter(), 2);
+        assert_eq!(r.next_unsigned_long(), 0x2cde_f053_2a46_fc14);
+    }
+
+    #[test]
+    fn unarmed_and_search_streams_are_the_game_generator() {
+        let plain = Rng::from_seed(SEED);
+        assert!(!plain.is_keyed());
+        arm_referee_key(Some(KEY), crate::GameVersion::V0_111_0);
+        let search = Rng::from_search_seed(SEED);
+        let named = Rng::with_name_for(crate::GameVersion::V0_111_0, 7, "Shuffle");
+        arm_referee_key(None, crate::GameVersion::V0_111_0);
+        assert!(!search.is_keyed());
+        assert!(named.is_keyed());
+        let mut a = Rng::from_seed(SEED);
+        let mut m = MegaRandom::new(SEED);
+        assert_eq!(a.next_unsigned_long(), m.next_u64());
+    }
+
+    #[test]
+    fn a_v0113_shuffle_child_is_keyed_by_its_drawn_seed() {
+        arm_referee_key(Some(KEY), crate::GameVersion::V0_113_0);
+        let mut r = Rng::from_seed(SEED);
+        let mut list: Vec<u32> = (0..10).collect();
+        r.shuffle_for(crate::GameVersion::V0_113_0, &mut list);
+        // The same thing by hand: a keyed child seeded with draw 1.
+        let mut child = Rng::from_seed(0x34b8_0624_fdd3_fece);
+        arm_referee_key(None, crate::GameVersion::V0_113_0);
+        assert!(child.is_keyed());
+        let mut expect: Vec<u32> = (0..10).collect();
+        child.shuffle(&mut expect);
+        assert_eq!(list, expect);
+        assert_eq!(r.counter(), 1);
     }
 }

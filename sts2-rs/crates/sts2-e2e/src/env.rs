@@ -264,6 +264,24 @@ pub fn parse_character_for(name: &str, gv: sts2_core::GameVersion) -> Result<Cha
 /// If `seed` is outside `[0, 2**31)`.
 #[must_use]
 pub fn new_run_for(seed: i64, character: CharacterId, ascension: u8) -> RunManager {
+    new_run_for_mode(seed, character, ascension, sts2_core::GameMode::Standard)
+}
+
+/// [`new_run_for`] in `mode` (GH #1346 Dread): the mode is set before Neow
+/// start and run setup roll anything. Standard is [`new_run_for`] exactly.
+///
+/// # Panics
+///
+/// If `seed` is outside `[0, 2**31)`, or `mode` does not fit the current
+/// build or `ascension` (Dread: v0.113.0 or newer, ascension 10;
+/// `RunManager::with_game_mode`).
+#[must_use]
+pub fn new_run_for_mode(
+    seed: i64,
+    character: CharacterId,
+    ascension: u8,
+    mode: sts2_core::GameMode,
+) -> RunManager {
     assert!(
         (0..1_i64 << 31).contains(&seed),
         "seed {seed} outside [0, 2**31)"
@@ -277,7 +295,7 @@ pub fn new_run_for(seed: i64, character: CharacterId, ascension: u8) -> RunManag
         character,
         ascension,
     );
-    finish_run(rm, gv, master_seed)
+    finish_run(rm, gv, master_seed, mode)
 }
 
 /// The game's seed alphabet (`SeedHelper._characters`: no `O`, no `I`).
@@ -334,15 +352,26 @@ pub fn new_run_from_game_seed_for(
         character,
         ascension,
     );
-    Ok(finish_run(rm, gv, master_seed))
+    Ok(finish_run(
+        rm,
+        gv,
+        master_seed,
+        sts2_core::GameMode::Standard,
+    ))
 }
 
 /// The campaign's run setup shared by [`new_run_at`] and
 /// [`new_run_from_game_seed`].
-fn finish_run(rm: RunManager, gv: sts2_core::GameVersion, master_seed: u64) -> RunManager {
+fn finish_run(
+    rm: RunManager,
+    gv: sts2_core::GameVersion,
+    master_seed: u64,
+    mode: sts2_core::GameMode,
+) -> RunManager {
     let mut rm = rm
         .with_game_version(gv)
         .with_run_seed(master_seed)
+        .with_game_mode(mode)
         .with_neow_start();
     rm.run_state.interactive_card_removal = false;
     rm.run_state.interactive_card_upgrade = false;
@@ -1198,6 +1227,30 @@ impl Decision {
 /// [`Driver::note_external`].
 pub type GrantMark = Option<(usize, usize)>;
 
+/// The per-turn decision cap (`max_turn_decisions`, GH #2167) at a
+/// decision in round `rnd`: restarts the count `turn_rows` when the round
+/// moved on, and once `cap` rows of this round are stored returns the
+/// END_TURN to force, if `legal` offers one (a pending choice that does not
+/// is asked as usual).
+pub(crate) fn turn_cap<'a>(
+    turn_round: &mut i64,
+    turn_rows: &mut usize,
+    cap: usize,
+    rnd: i64,
+    legal: &'a [Value],
+) -> Option<&'a Value> {
+    if *turn_round != rnd {
+        *turn_round = rnd;
+        *turn_rows = 0;
+    }
+    if *turn_rows < cap {
+        return None;
+    }
+    legal
+        .iter()
+        .find(|a| a.get("action").and_then(Value::as_str) == Some("end_turn"))
+}
+
 /// The live fight (`_Fight`).
 #[derive(Clone, Debug)]
 struct Fight {
@@ -1207,6 +1260,9 @@ struct Fight {
     ilog: IntentLog,
     round: i64,
     rows: usize,
+    /// Stored rows in round `turn_round` ([`ct::MAX_TURN_DECISIONS`]).
+    turn_round: i64,
+    turn_rows: usize,
 }
 
 /// `E2EEnv`'s driver state without the run: everything the env carries
@@ -1640,6 +1696,11 @@ impl Driver {
             return forced(&legal[cc.members[0][0]]);
         }
         check_caps(legal.len(), cc.members.len(), cc.dtype)?;
+        let f = self.fight.as_mut().ok_or("no fight")?;
+        let cap = ct::MAX_TURN_DECISIONS;
+        if let Some(end) = turn_cap(&mut f.turn_round, &mut f.turn_rows, cap, rnd, &legal) {
+            return forced(end);
+        }
         let (seq, fight_rows) = {
             let f = self.fight.as_ref().ok_or("no fight")?;
             (f.seq, f.rows)
@@ -1683,6 +1744,7 @@ impl Driver {
         };
         if let Some(f) = self.fight.as_mut() {
             f.rows += 1;
+            f.turn_rows += 1;
         }
         self.rows += 1;
         Ok(Next::Decision(Box::new(d)))
@@ -1716,6 +1778,8 @@ impl Driver {
             ilog: IntentLog::new(),
             round: 0,
             rows: 0,
+            turn_round: 0,
+            turn_rows: 0,
         });
         self.fights += 1;
     }
@@ -2025,6 +2089,30 @@ pub(crate) fn snapshot_of(bv: &CombatState, d_bv: &Value, room: &str) -> Value {
 }
 
 #[cfg(test)]
+mod game_mode_tests {
+    use super::*;
+
+    /// GH #1346: a Dread run built for the student is a Dread run from its
+    /// first decision, and the env plays into it; standard stays standard.
+    #[test]
+    fn new_run_for_mode_builds_a_dread_run() {
+        let _b = crate::build::Scope::enter(sts2_core::GameVersion::V0_113_0);
+        let rm = new_run_for_mode(
+            300_000_016,
+            CharacterId::Ironclad,
+            ASCENSION,
+            sts2_core::GameMode::Dread,
+        );
+        assert_eq!(rm.run_state.game_mode, sts2_core::GameMode::Dread);
+        let mut env = E2eEnv::over_run(rm, 300_000_016);
+        assert!(matches!(env.reset(), Step::Decision(_)));
+
+        let rm = new_run_for(300_000_016, CharacterId::Ironclad, ASCENSION);
+        assert_eq!(rm.run_state.game_mode, sts2_core::GameMode::Standard);
+    }
+}
+
+#[cfg(test)]
 mod face_var_tests {
     use super::*;
 
@@ -2152,5 +2240,30 @@ mod reward_removal_tests {
         );
         let mut cache = crate::tokens::TokCache::new();
         crate::tokens::encode(&d, env.rm(), &mut cache).expect("tokenizes");
+    }
+}
+
+#[cfg(test)]
+mod turn_cap_tests {
+    use super::*;
+    use serde_json::json;
+
+    /// GH #2167: the cap counts rows per round, forces END_TURN only once
+    /// reached, and asks as usual when END_TURN is not offered.
+    #[test]
+    fn turn_cap_forces_end_turn_once_the_round_is_full() {
+        let play = json!({"action": "play", "card_index": 0});
+        let end = json!({"action": "end_turn"});
+        let turn = [play.clone(), end.clone()];
+        let choice = [json!({"action": "choose", "selection": [0]}), play];
+        let (mut round, mut rows) = (0, 0);
+        assert_eq!(turn_cap(&mut round, &mut rows, 2, 1, &turn), None);
+        assert_eq!((round, rows), (1, 0));
+        rows = 2;
+        assert_eq!(turn_cap(&mut round, &mut rows, 2, 1, &turn), Some(&end));
+        assert_eq!(turn_cap(&mut round, &mut rows, 2, 1, &choice), None);
+        // A new round starts the count over.
+        assert_eq!(turn_cap(&mut round, &mut rows, 2, 2, &turn), None);
+        assert_eq!((round, rows), (2, 0));
     }
 }

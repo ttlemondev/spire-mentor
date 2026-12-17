@@ -21,6 +21,7 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 smallvec = { workspace = true }
 half = "2.7"
+sha2 = "0.10"
 
 [build-dependencies]
 sts2-srchash = { path = "../sts2-srchash" }

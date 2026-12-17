@@ -64,6 +64,7 @@ from __future__ import annotations
 import collections
 import functools
 import logging as _logging
+import os
 import re
 import threading
 from typing import Any
@@ -1957,6 +1958,9 @@ def _rng_block(state: dict[str, Any], seed: int, ascension: int) -> dict[str, An
     *any* producer (including a future one) is refused here too.
     """
     out: dict[str, Any] = {"seed": int(seed), "ascension": int(ascension)}
+    # GH #2125 experiment: hide the world's dice from the mirror, as keyed dice do.
+    if os.environ.get("STS2_MIRROR_BLIND_RNG") == "1":
+        return out
     raw = state.get("rng")
     if not isinstance(raw, dict):
         return out

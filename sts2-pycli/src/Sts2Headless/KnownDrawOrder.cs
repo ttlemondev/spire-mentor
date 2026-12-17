@@ -183,6 +183,19 @@ public static class KnownDrawOrder
     /// believed order at their physical indices (the referee view sends them
     /// at their believed places).
     /// </summary>
+    /// <summary>
+    /// States which cards of <paramref name="pile"/> the player knows the
+    /// place of: <paramref name="top"/> top first, <paramref name="bottom"/>
+    /// bottom first. For a state loaded from a view (PublicStateLoader.cs).
+    /// </summary>
+    public static void SetKnown(CardPile pile, IEnumerable<CardModel> top, IEnumerable<CardModel> bottom)
+    {
+        var known = Piles.GetOrCreateValue(pile);
+        known.Forget();
+        known.Top.AddRange(top);
+        known.Bottom.AddRange(bottom);
+    }
+
     public static (List<int> Top, List<int> Bottom) Positions(CardPile? pile)
     {
         var top = new List<int>();

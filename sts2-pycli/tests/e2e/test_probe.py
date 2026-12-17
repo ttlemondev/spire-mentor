@@ -112,3 +112,22 @@ def test_export_embeds_the_probe(tmp_path):
     raw = (tmp_path / "plain.e2ew").read_bytes()
     hl = struct.unpack("<I", raw[8:12])[0]
     assert json.loads(raw[12 : 12 + hl])["probe"] is None
+
+
+def test_export_stamps_a_non_standard_game_mode(tmp_path, monkeypatch):
+    """A Dread lane's export says `game_mode: dread` (a host tells Ironclad's Dread net
+    from the Fool's, both v0.114.0, by it); a standard net's header has no such key."""
+    from ppo.e2e import build
+
+    net = N.E2ENet(N.NetConfig(num_hidden=64, dim=64, n_layers=2, ffn=176, head_hidden=64), seed=0)
+    ck = tmp_path / "net.pt"
+    N.save_checkpoint(ck, net, vocab_sha256=N.current_vocab_sha256())
+
+    def header(name: str) -> dict:
+        X.export_weights(str(ck), str(tmp_path / name))
+        raw = (tmp_path / name).read_bytes()
+        return json.loads(raw[12 : 12 + struct.unpack("<I", raw[8:12])[0]])
+
+    assert "game_mode" not in header("standard.e2ew")
+    monkeypatch.setattr(build, "GAME_MODE", "dread")
+    assert header("dread.e2ew")["game_mode"] == "dread"

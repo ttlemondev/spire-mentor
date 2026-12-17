@@ -113,7 +113,7 @@ pub(crate) fn play_blossom_shot(state: &mut CombatState, t: Option<CreatureUid>)
     let t = target(t, "BlossomShot");
     let dmg = current_damage(state);
     let _ = fool::shoot_arrow_at_target_with(state, t, |state| {
-        fool::begin_arrow_attack(state);
+        fool::begin_arrow_attack_at(state, t);
         let card = card_effects::originating_card_id(state);
         let out = sts2_core::damage::apply_damage_full(
             state,
@@ -506,7 +506,7 @@ pub(crate) fn play_rain_shot(state: &mut CombatState, t: Option<CreatureUid>) ->
     let t = target(t, "RainShot");
     let dmg = current_damage(state);
     let _ = fool::shoot_arrow_at_target_with(state, t, |state| {
-        fool::begin_arrow_attack(state);
+        fool::begin_arrow_attack_at(state, t);
         let card = card_effects::originating_card_id(state);
         let out = sts2_core::damage::apply_damage_full(
             state,
@@ -518,6 +518,11 @@ pub(crate) fn play_rain_shot(state: &mut CombatState, t: Option<CreatureUid>) ->
         );
         fool::remove_player_power(state, PowerKind::Aim);
         fool::remove_player_power(state, PowerKind::Quietus);
+        // v0.115.0 RainShot.cs:69:
+        // `await PowerCmd.Remove<DislikeYouPower>(cardPlay2.Target);`
+        if state.game_version >= sts2_core::GameVersion::V0_115_0 {
+            fool::remove_dislike_you(state, t);
+        }
         let splash = out.total_damage + out.overkill;
         let others: SmallVec<[CreatureUid; 4]> = state
             .enemy_uids

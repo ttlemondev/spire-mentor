@@ -328,6 +328,7 @@ pub fn run_label_cell(
         ascension: spec.ascension,
         act1: spec.act1.resolved_token(spec.seed, spec.game_version),
         game_version: spec.game_version,
+        game_mode: spec.game_mode,
         policy: label,
         combat_budget: spec.combat.token().to_string(),
         outcome,
@@ -385,6 +386,7 @@ mod tests {
             livelock_stall_limit: DEFAULT_LIVELOCK_STALL_LIMIT,
             act1: crate::arena::Act1Choice::Overgrowth,
             game_version: sts2_core::GameVersion::default(),
+            game_mode: sts2_core::GameMode::Standard,
             audit: true,
             ablate: None,
         }

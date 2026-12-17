@@ -82,7 +82,7 @@ LOG = ROOT / "logs" / "import-game.log"
 # (sts2-rs/crates/sts2-workbench/data/game/<ver>/) — GH #801 — plus its display
 # tables: sts2-pycli/web/public/<ver>/{sfx_map,card_text}.json and
 # sts2-pycli/python/workbench/data/<ver>/card_db.json (GH #877).
-SUPPORTED_VERSIONS = ("v0.107.1", "v0.111.0", "v0.113.0", "v0.114.0")
+SUPPORTED_VERSIONS = ("v0.107.1", "v0.111.0", "v0.113.0", "v0.114.0", "v0.115.0")
 DEFAULT_VERSION = SUPPORTED_VERSIONS[0]
 
 TIERS = ["engine", "oracle", "workbench", "sound"]
@@ -108,12 +108,15 @@ DEPOT_MANIFESTS = {
     "v0.113.0": "8445808044584180628",
     # v0.114.0 (commit a7b9a9c0), public-beta 2026-11-25.
     "v0.114.0": "4050608647829094730",
+    # v0.115.0 (commit 5b7e59a8), public-beta 2026-12-10.
+    "v0.115.0": "2411481751389687372",
 }
 DEPOT_BRANCHES = {
     "v0.107.1": "public",
     "v0.111.0": "public",
     "v0.113.0": "public-beta",
     "v0.114.0": "public-beta",
+    "v0.115.0": "public-beta",
 }
 # What the import reads from a build; the rest (the ~0.9 GB executable) is skipped.
 DOWNLOAD_FILES = [

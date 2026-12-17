@@ -13,10 +13,12 @@
 //! enters it on every row. Each build's tables are built once, in their own
 //! `OnceLock`, so one process holds them all. A later build reads its own
 //! content-ID table (`data/vocab_v0113.tsv`: `vocab_v0111.tsv`'s rows, then the
-//! new names; `data/vocab_v0114.tsv`: `vocab_v0113.tsv`'s rows, then v0.114.0's),
+//! new names; `data/vocab_v0114.tsv`: `vocab_v0113.tsv`'s rows, then v0.114.0's;
+//! `data/vocab_v0115.tsv`: `vocab_v0114.tsv`'s rows, v0.115.0 adds no name),
 //! card types and hit counts, and every build's registries for the S_ctx content
 //! tables (`relic_any`, ...; cards: the frozen `card_v0113` / `card_v0114`), so
-//! its new content has rows of its own.
+//! its new content has rows of its own. v0.115.0 adds no card, so its lane
+//! reads `card_v0114` too.
 
 use std::cell::Cell;
 use std::sync::OnceLock;
@@ -45,8 +47,11 @@ pub fn resolve(raw: Option<&str>) -> Result<GameVersion, String> {
         .parse()
         .map_err(|e| format!("{BUILD_ENV}={raw:?}: {e}"))?;
     match gv {
-        GameVersion::V0_111_0 | GameVersion::V0_113_0 | GameVersion::V0_114_0 => Ok(gv),
-        other @ (GameVersion::V0_107_1 | GameVersion::V0_115_0) => Err(format!(
+        GameVersion::V0_111_0
+        | GameVersion::V0_113_0
+        | GameVersion::V0_114_0
+        | GameVersion::V0_115_0 => Ok(gv),
+        other @ GameVersion::V0_107_1 => Err(format!(
             "{BUILD_ENV}={raw:?}: an e2e lane does not play {other}"
         )),
     }
@@ -122,6 +127,7 @@ pub(crate) struct PerBuild<T> {
     v0111: OnceLock<T>,
     v0113: OnceLock<T>,
     v0114: OnceLock<T>,
+    v0115: OnceLock<T>,
 }
 
 impl<T> PerBuild<T> {
@@ -130,6 +136,7 @@ impl<T> PerBuild<T> {
             v0111: OnceLock::new(),
             v0113: OnceLock::new(),
             v0114: OnceLock::new(),
+            v0115: OnceLock::new(),
         }
     }
 
@@ -137,7 +144,8 @@ impl<T> PerBuild<T> {
     pub(crate) fn get(&self, f: impl FnOnce() -> T) -> &T {
         match current() {
             GameVersion::V0_113_0 => &self.v0113,
-            GameVersion::V0_114_0 | GameVersion::V0_115_0 => &self.v0114,
+            GameVersion::V0_114_0 => &self.v0114,
+            GameVersion::V0_115_0 => &self.v0115,
             // `resolve` admits no v0.107.1.
             GameVersion::V0_111_0 | GameVersion::V0_107_1 => &self.v0111,
         }
@@ -145,12 +153,13 @@ impl<T> PerBuild<T> {
     }
 }
 
-/// One of three values by the current build: v0.111.0's, v0.113.0's or
-/// v0.114.0's (the per-build embedded tables).
-pub(crate) fn pick<T>(v0111: T, v0113: T, v0114: T) -> T {
+/// One of four values by the current build: v0.111.0's, v0.113.0's,
+/// v0.114.0's or v0.115.0's (the per-build embedded tables).
+pub(crate) fn pick<T>(v0111: T, v0113: T, v0114: T, v0115: T) -> T {
     match current() {
         GameVersion::V0_113_0 => v0113,
-        GameVersion::V0_114_0 | GameVersion::V0_115_0 => v0114,
+        GameVersion::V0_114_0 => v0114,
+        GameVersion::V0_115_0 => v0115,
         GameVersion::V0_111_0 | GameVersion::V0_107_1 => v0111,
     }
 }
@@ -168,7 +177,9 @@ mod tests {
         assert!(resolve(Some("v0.107.1")).is_err());
         assert_eq!(resolve(Some("v0.114.0")), Ok(GameVersion::V0_114_0));
         assert_eq!(resolve(Some("0.114.2")), Ok(GameVersion::V0_114_0));
-        assert!(resolve(Some("v0.115.0")).is_err());
+        assert_eq!(resolve(Some("v0.115.0")), Ok(GameVersion::V0_115_0));
+        assert_eq!(resolve(Some("0.115.1")), Ok(GameVersion::V0_115_0));
+        assert!(resolve(Some("v0.116.0")).is_err());
     }
 
     #[test]
@@ -185,9 +196,14 @@ mod tests {
             {
                 let _c = Scope::enter(GameVersion::V0_114_0);
                 assert!(later());
-                assert_eq!(pick(1, 3, 4), 4);
+                assert_eq!(pick(1, 3, 4, 5), 4);
             }
-            assert_eq!(pick(1, 3, 4), 3);
+            {
+                let _d = Scope::enter(GameVersion::V0_115_0);
+                assert!(later());
+                assert_eq!(pick(1, 3, 4, 5), 5);
+            }
+            assert_eq!(pick(1, 3, 4, 5), 3);
         }
         assert_eq!(current(), base);
     }

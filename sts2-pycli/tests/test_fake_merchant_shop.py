@@ -61,3 +61,32 @@ def test_foul_potion_at_the_merchant_pays_gold(game):
     state = game.act("use_potion", potion_index=0)
     assert state["player"]["gold"] > 100
     assert not [p for p in state["player"]["potions"] if p]
+
+
+def _foul_usable(game: Any) -> bool:
+    (slot,) = game.potion_belt()["slots"]
+    return bool(slot["usable"])
+
+
+def test_foul_potion_is_usable_in_a_shop(game):
+    """The potion belt (and so the referee's legal actions, RefereeView) offers
+    the throw where the game does. FoulPotion.PassesCustomUsabilityCheck looks
+    for the merchant's Godot button, which a headless run never has, so it
+    used to say no everywhere."""
+    state = game.start(seed="FAKEM")
+    game.skip_neow(state)
+    game.set_player(gold=100, potions=["FOUL_POTION"])
+    game.enter_room("shop")
+    assert _foul_usable(game)
+
+
+def test_foul_potion_is_usable_at_the_fake_merchant(game):
+    _fake_merchant(game, potions=["FOUL_POTION"])
+    assert _foul_usable(game)
+
+
+def test_foul_potion_is_not_usable_away_from_a_merchant(game):
+    state = game.start(seed="FAKEM")
+    state = game.skip_neow(state)
+    game.set_player(potions=["FOUL_POTION"])
+    assert not _foul_usable(game)

@@ -227,6 +227,45 @@ pub fn option_will_kill_player(state: &RunState, info: &EventOptionInfo) -> bool
 /// Cheese's Search (Spire Bench seed 180001036, GH #1907). [`present`] and
 /// [`resolve_by_index`] both index this list.
 fn presented_options(state: &RunState, spec: &EventSpec) -> Vec<EventOptionInfo> {
+    let mut opts = match &state.event_state.entry_options {
+        Some(entry) => entry.clone(),
+        None => built_options(state, spec),
+    };
+    if state.withhold_abandon_run_options && !state.offer_lethal_event_options {
+        if let Some(lethal) = withheld_mask(state, &opts) {
+            let mut lethal = lethal.into_iter();
+            opts.retain(|_| !lethal.next().unwrap_or(false));
+        }
+    }
+    opts
+}
+
+/// Re-derive the rolled text of the entry snapshot (vars, title vars,
+/// description) from the live run, keeping the entry-time `enabled` flags.
+/// For a host that swaps the run's RNG after entry (`reseed_run`): the
+/// handlers roll their values off the live RNG, so a snapshot frozen
+/// before the swap would show values the option no longer pays.
+pub fn refresh_entry_option_values(state: &mut RunState) {
+    let Some(id) = state.current_event else {
+        return;
+    };
+    if state.event_state.entry_options.is_none() {
+        return;
+    }
+    let fresh = built_options(state, spec_for(id));
+    if let Some(entry) = state.event_state.entry_options.as_mut() {
+        for info in entry.iter_mut() {
+            if let Some(f) = fresh.iter().find(|f| f.option_id == info.option_id) {
+                info.vars.clone_from(&f.vars);
+                info.title_vars.clone_from(&f.title_vars);
+                info.description.clone_from(&f.description);
+            }
+        }
+    }
+}
+
+/// The spec's `generate_options` with its template values backfilled.
+fn built_options(state: &RunState, spec: &EventSpec) -> Vec<EventOptionInfo> {
     let mut opts = (spec.generate_options)(state, spec);
     // Backfill the localized-template values from the spec. Roughly half the
     // events present themselves with a hand-written `generate_options` that
@@ -242,12 +281,6 @@ fn presented_options(state: &RunState, spec: &EventSpec) -> Vec<EventOptionInfo>
         if let Some(opt) = spec.options.iter().find(|o| o.option_id == info.option_id) {
             info.vars = super::option_vars(state, opt);
             info.title_vars = super::option_title_vars(state, opt);
-        }
-    }
-    if state.withhold_abandon_run_options && !state.offer_lethal_event_options {
-        if let Some(lethal) = withheld_mask(state, &opts) {
-            let mut lethal = lethal.into_iter();
-            opts.retain(|_| !lethal.next().unwrap_or(false));
         }
     }
     opts
@@ -321,6 +354,7 @@ pub fn resolve(state: &mut RunState, option_id: &str) -> Option<EventOutcome> {
     let id = state.current_event?;
     let spec = spec_for(id);
     let opt = spec.options.iter().find(|o| o.option_id == option_id)?;
+    state.event_state.entry_options = None;
     let outcome = (opt.handler)(state);
     // Bead sts2-rs-bv816: declarative effects fire BEFORE the
     // current_event slot is cleared so a hypothetical mid-chain
@@ -351,6 +385,7 @@ pub fn resolve_by_index(state: &mut RunState, option_idx: usize) -> Option<Event
         .options
         .iter()
         .find(|o| o.option_id == info.option_id)?;
+    state.event_state.entry_options = None;
     let outcome = (opt.handler)(state);
     apply_event_effects(state, &outcome.effects);
     if outcome.finished {
@@ -859,6 +894,9 @@ pub fn begin_event_in_entered_room(state: &mut RunState, event_id: EventId) {
     if event_id == EventId::EndlessConveyor {
         super::act2_hive::endless_conveyor_before_event_started(state);
     }
+    // C# builds the first page here, before `AfterRoomEntered` (GH #2148).
+    let spec = spec_for(event_id);
+    state.event_state.entry_options = Some(built_options(state, spec));
 }
 
 /// `resume_event_after_combat` callback for

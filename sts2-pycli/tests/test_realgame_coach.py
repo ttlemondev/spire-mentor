@@ -922,7 +922,7 @@ def test_main_loop_not_blocked(monkeypatch: pytest.MonkeyPatch) -> None:
 
     monkeypatch.setattr(ra, "compute_combat_advice", _fake)
     g, _, _ = _threaded(delay=0.0)
-    g.executor.submit(lambda: time.sleep(2.0))  # a long catch-up in flight
+    g.executor.submit(lambda: time.sleep(6.0))  # a long catch-up in flight
     sent: list[dict[str, Any]] = []
     client = SimpleNamespace(send_action=sent.append)
     wlog = SimpleNamespace(log_decision=lambda *a: None, log_advice=lambda *a, **k: None)
@@ -945,7 +945,10 @@ def test_main_loop_not_blocked(monkeypatch: pytest.MonkeyPatch) -> None:
         session={},
         coach=g,
     )
-    assert time.monotonic() - t0 < 1.0
+    # Blocked means waiting out the 6.0 s catch-up. The call takes 0.5 s on
+    # an idle box, 1.1 s under a full `-n auto` suite at load 47 and 2.1 s
+    # at load 56 (two suites at once).
+    assert time.monotonic() - t0 < 5.0
     assert sent and sent[0]["action"] == "advice"
     g.executor.stop()
 

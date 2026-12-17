@@ -23,6 +23,7 @@ use crate::vocab::{self, Reg};
 const CARD_TYPES_TSV: &str = include_str!("../data/card_types_v0111.tsv");
 const CARD_TYPES_TSV_V0113: &str = include_str!("../data/card_types_v0113.tsv");
 const CARD_TYPES_TSV_V0114: &str = include_str!("../data/card_types_v0114.tsv");
+const CARD_TYPES_TSV_V0115: &str = include_str!("../data/card_types_v0115.tsv");
 
 /// `static_tables.CARD_TYPES`.
 const CARD_TYPES: [&str; 6] = ["Attack", "Skill", "Power", "Status", "Curse", "Quest"];
@@ -234,13 +235,14 @@ pub struct SctxVocab {
 /// `combat_ctx.tokens._kinds`: a later lane build reads every build's
 /// universe (`relic_any`, ...) for the content tables; for cards, the universe
 /// as that build left it (`card_v0113`, `card_v0114`), so a newer build's
-/// cards do not move a trained net's rows.
+/// cards do not move a trained net's rows. v0.115.0 adds no card: its lane
+/// reads `card_v0114`.
 fn reg_kind(kind: &str) -> &str {
     if !crate::build::later() {
         return kind;
     }
     match kind {
-        "card" => crate::build::pick("card", "card_v0113", "card_v0114"),
+        "card" => crate::build::pick("card", "card_v0113", "card_v0114", "card_v0114"),
         "potion" => "potion_any",
         "relic" => "relic_any",
         "power" => "power_any",
@@ -311,8 +313,12 @@ impl SctxVocab {
         }
         let mut card_type = HashMap::new();
         let mut card_type_canon = HashMap::new();
-        let card_types_tsv =
-            crate::build::pick(CARD_TYPES_TSV, CARD_TYPES_TSV_V0113, CARD_TYPES_TSV_V0114);
+        let card_types_tsv = crate::build::pick(
+            CARD_TYPES_TSV,
+            CARD_TYPES_TSV_V0113,
+            CARD_TYPES_TSV_V0114,
+            CARD_TYPES_TSV_V0115,
+        );
         for line in card_types_tsv.lines() {
             if line.is_empty() || line.starts_with('#') {
                 continue;
@@ -983,6 +989,8 @@ mod tests {
         for (gv, want, new_ids) in [
             (sts2_core::GameVersion::V0_113_0, v0113, None),
             (sts2_core::GameVersion::V0_114_0, v0114, Some((2136, 2137))),
+            // v0.115.0: v0.114.0's tables and rows.
+            (sts2_core::GameVersion::V0_115_0, v0114, Some((2136, 2137))),
         ] {
             let _b = crate::build::Scope::enter(gv);
             let got: Vec<usize> = vocab().tables.iter().map(Table::size).collect();

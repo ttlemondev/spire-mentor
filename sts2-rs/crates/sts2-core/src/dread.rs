@@ -302,12 +302,25 @@ fn stamp_plating_applied_this_enemy_turn(state: &mut CombatState, uid: CreatureU
 /// `Rng.Shuffle.NextInt(pile.Count + 1)` (`CardPileCmd.cs:510`), with the
 /// player as creator. `AddToCombatAndPreview` skips a dead player
 /// (`CardPileCmd.cs:1237`).
+///
+/// v0.115.0 passes no creator (SoulFyshDominion.cs:28), so there the Beckon
+/// is not a card the player generated: it stays out of the
+/// `CardGeneratedEntry` tally (Supermassive) and the `addedByPlayer`
+/// listeners.
+///
+/// [decompiled C# omitted — see the cited path]
 pub(crate) fn before_combat_start(state: &mut CombatState) {
     if state.dominion != Some(Dominion::SoulFysh) || state.player.current_hp <= 0 {
         return;
     }
     if let Some(card) = crate::build_card_for_version(CardId::Beckon, false, state.game_version) {
-        let _ = crate::card_effects::spawn_card_into_draw_pile_random_position(state, card);
+        if state.game_version >= crate::GameVersion::V0_115_0 {
+            let _ = crate::card_effects::spawn_card_into_draw_pile_random_with_origin(
+                state, card, false,
+            );
+        } else {
+            let _ = crate::card_effects::spawn_card_into_draw_pile_random_position(state, card);
+        }
     }
 }
 

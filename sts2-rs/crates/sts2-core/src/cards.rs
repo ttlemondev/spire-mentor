@@ -3191,6 +3191,17 @@ impl CardModelKeyV0113 {
             .get(uid.get() as usize - 1)
             .map_or(Self::MISSING, Self::of)
     }
+
+    /// [`Self::of_uid`] with `EnergyCost.GetResolved()` taken from
+    /// `resolved` when it lists `uid` ([`ResolvedCosts`]).
+    #[must_use]
+    pub fn of_uid_resolved(cards: &CardStore, uid: CardUid, resolved: &[(CardUid, i32)]) -> Self {
+        let mut key = Self::of_uid(cards, uid);
+        if let Some(&(_, cost)) = resolved.iter().find(|(u, _)| *u == uid) {
+            key.resolved_cost = cost;
+        }
+        key
+    }
 }
 
 /// A C# `DynamicVar.BaseValue` (a `decimal`) as an exact fraction
@@ -3251,8 +3262,10 @@ impl Eq for VarBaseValue {}
 ///   `Rooms = Max(1, 4 - RoomsEntered)` (Dowsing.cs:41): the counts ride in
 ///   [`VarKey::Generic`]; neither card has another var.
 ///
-/// Not modelled: Show Off's `AimPower` (the card is not ported) and
-/// Sovereign Blade's `HitCount` (`SetRepeats` has no caller).
+/// - Show Off's `AimPower` = 5 + `IncreasedAim` (ShowOff.cs), the kill
+///   bonus kept in [`VarKey::Generic`].
+///
+/// Not modelled: Sovereign Blade's `HitCount` (`SetRepeats` has no caller).
 #[must_use]
 pub fn compare_vars_v0113(c: &Card) -> [VarBaseValue; 2] {
     let block = VarBaseValue::int(c.base_block);
@@ -3284,6 +3297,16 @@ pub fn compare_vars_v0113(c: &Card) -> [VarBaseValue; 2] {
         CardId::Dowsing => {
             return [
                 VarBaseValue::int((4 - c.combat_var(VarKey::Generic)).max(1)),
+                VarBaseValue::int(0),
+            ];
+        }
+        // Show Off's vars in ordinal order are `AimPower`, `BaseAim` and
+        // `ShowOffPower`. Only `AimPower` (`CurrentAim` = 5 + `IncreasedAim`,
+        // ShowOff.cs) differs between two copies at one upgrade level;
+        // `IncreasedAim` rides in `Generic` (`fool::show_off_after_death`).
+        CardId::ShowOffCard => {
+            return [
+                VarBaseValue::int(5 + c.combat_var(VarKey::Generic)),
                 VarBaseValue::int(0),
             ];
         }
@@ -3494,7 +3517,7 @@ where
 /// whole tuples — the final uid order is the same permutation.
 #[cfg(test)]
 fn presort_draw_for_reshuffle(player: &mut PlayerCombatState, cards: &CardStore) {
-    presort_draw_for_reshuffle_for(player, cards, crate::GameVersion::V0_107_1);
+    presort_draw_for_reshuffle_for(player, cards, crate::GameVersion::V0_107_1, &[]);
 }
 
 /// [`presort_draw_for_reshuffle`] for the given build: v0.113.0 extends the
@@ -3503,12 +3526,18 @@ fn presort_draw_for_reshuffle_for(
     player: &mut PlayerCombatState,
     cards: &CardStore,
     version: crate::GameVersion,
+    resolved: &[(CardUid, i32)],
 ) {
     if version >= crate::GameVersion::V0_113_0 {
         let mut keyed: SmallVec<[(CardModelKeyV0113, CardUid); 32]> = player
             .draw
             .iter()
-            .map(|&uid| (CardModelKeyV0113::of_uid(cards, uid), uid))
+            .map(|&uid| {
+                (
+                    CardModelKeyV0113::of_uid_resolved(cards, uid, resolved),
+                    uid,
+                )
+            })
             .collect();
         let cmp = |a: (CardModelKeyV0113, CardUid), b: (CardModelKeyV0113, CardUid)| a.0.cmp(&b.0);
         dotnet_list_sort(keyed.as_mut_slice(), &cmp);
@@ -3658,6 +3687,26 @@ pub fn discard_pile_into_draw_pile_signaling_for(
     rng: &mut CombatRng,
     version: crate::GameVersion,
 ) -> bool {
+    discard_pile_into_draw_pile_signaling_costed(player, cards, rng, version, &[])
+}
+
+/// The hook-resolved costs a v0.113+ reshuffle pre-sort reads: C#
+/// `CardModel.CompareTo` compares `EnergyCost.GetResolved()`, which runs the
+/// global `Hook.ModifyEnergyCostInCombat` listeners (Tangled's +1 on an
+/// Entangled card, and none on a card whose local cost is below 0). Only the
+/// cards whose resolved cost differs from their clamped local cost are
+/// listed; [`crate::CombatState::reshuffle_resolved_costs`] builds it.
+pub type ResolvedCosts = SmallVec<[(CardUid, i32); 4]>;
+
+/// [`discard_pile_into_draw_pile_signaling_for`] with the
+/// [`ResolvedCosts`] of the cards it may shuffle.
+pub fn discard_pile_into_draw_pile_signaling_costed(
+    player: &mut PlayerCombatState,
+    cards: &CardStore,
+    rng: &mut CombatRng,
+    version: crate::GameVersion,
+    resolved: &[(CardUid, i32)],
+) -> bool {
     if !player.draw.is_empty() || player.discard.is_empty() {
         return false;
     }
@@ -3702,7 +3751,7 @@ pub fn discard_pile_into_draw_pile_signaling_for(
     // [`presort_draw_for_reshuffle`], which resolves the sort keys once per
     // uid instead of per comparison) replicates .NET's algorithm exactly so
     // the tied run lands at the C# slot.
-    presort_draw_for_reshuffle_for(player, cards, version);
+    presort_draw_for_reshuffle_for(player, cards, version, resolved);
     shuffle_for(player, cards, rng, version);
     // Phase 6+: apply_enchantment_shuffle_order(state.draw, is_initial_shuffle=False)
     // Bead `sts2-rs-jlc`: the caller now fires the `after_shuffle`
@@ -3744,6 +3793,18 @@ pub fn shuffle_draw_and_discard_for(
     rng: &mut CombatRng,
     version: crate::GameVersion,
 ) {
+    shuffle_draw_and_discard_costed(player, cards, rng, version, &[]);
+}
+
+/// [`shuffle_draw_and_discard_for`] with the [`ResolvedCosts`] of the
+/// shuffled cards.
+pub fn shuffle_draw_and_discard_costed(
+    player: &mut PlayerCombatState,
+    cards: &CardStore,
+    rng: &mut CombatRng,
+    version: crate::GameVersion,
+    resolved: &[(CardUid, i32)],
+) {
     emit_pile_trace(player, cards, "shuf", rng.counter(), None);
     // A full shuffle scrambles all draw-pile position knowledge.
     player.pinned_top.clear();
@@ -3760,7 +3821,7 @@ pub fn shuffle_draw_and_discard_for(
     // .NET introsort tie-order (see [`dotnet_list_sort`]); the explicit
     // `Shuffle` command (Reboot, BottledPotential) routes through the
     // same C# `StableShuffle` -> `list.Sort()` as the auto-reshuffle.
-    presort_draw_for_reshuffle_for(player, cards, version);
+    presort_draw_for_reshuffle_for(player, cards, version, resolved);
     shuffle_for(player, cards, rng, version);
 }
 
@@ -3791,6 +3852,18 @@ pub fn draw_signaling_for(
     rng: &mut CombatRng,
     version: crate::GameVersion,
 ) -> (usize, u32) {
+    draw_signaling_costed(player, n, cards, rng, version, &[])
+}
+
+/// [`draw_signaling_for`] with the [`ResolvedCosts`] its reshuffle reads.
+pub fn draw_signaling_costed(
+    player: &mut PlayerCombatState,
+    n: i32,
+    cards: &CardStore,
+    rng: &mut CombatRng,
+    version: crate::GameVersion,
+    resolved: &[(CardUid, i32)],
+) -> (usize, u32) {
     let target = usize::try_from(n).unwrap_or(0);
     let mut moved = 0;
     let mut shuffles: u32 = 0;
@@ -3799,7 +3872,7 @@ pub fn draw_signaling_for(
             break;
         }
         if player.draw.is_empty()
-            && discard_pile_into_draw_pile_signaling_for(player, cards, rng, version)
+            && discard_pile_into_draw_pile_signaling_costed(player, cards, rng, version, resolved)
         {
             shuffles = shuffles.saturating_add(1);
         }
@@ -3927,6 +4000,18 @@ pub fn draw_for(
     rng: &mut CombatRng,
     version: crate::GameVersion,
 ) -> usize {
+    draw_costed(player, n, cards, rng, version, &[])
+}
+
+/// [`draw_for`] with the [`ResolvedCosts`] its reshuffle reads.
+pub fn draw_costed(
+    player: &mut PlayerCombatState,
+    n: i32,
+    cards: &CardStore,
+    rng: &mut CombatRng,
+    version: crate::GameVersion,
+    resolved: &[(CardUid, i32)],
+) -> usize {
     let target = usize::try_from(n).unwrap_or(0);
     let mut moved = 0;
     for _ in 0..target {
@@ -3939,7 +4024,8 @@ pub fn draw_for(
         if player.draw.is_empty() {
             // Auto-reshuffle: discard -> draw, shuffle in place. If both
             // piles are empty, this is a no-op and the next branch breaks.
-            let _ = discard_pile_into_draw_pile_signaling_for(player, cards, rng, version);
+            let _ =
+                discard_pile_into_draw_pile_signaling_costed(player, cards, rng, version, resolved);
         }
         if player.draw.is_empty() {
             // Both draw and (post-reshuffle) discard are empty — bail.
@@ -4097,12 +4183,14 @@ fn draw_via_state_collecting(
         return state.draw_suspending_collecting(n, false, own);
     }
     let hand_len_before = state.player.hand.len();
-    let moved = draw_for(
+    let resolved = state.reshuffle_resolved_costs(n);
+    let moved = draw_costed(
         &mut state.player,
         n,
         &state.cards,
         &mut state.run_rng.shuffle,
         state.game_version,
+        &resolved,
     );
     // No rider draws mid-batch here (those force the per-card loop above), so
     // the batch's own cards are the hand's new tail.

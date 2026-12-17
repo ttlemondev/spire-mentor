@@ -26,6 +26,7 @@ fine-tune them, distil them into other models and redistribute the results.
 | id | Plays | Game build | Trained for | File stem |
 |---|---|---|---|---|
 | `allchar` | Ironclad, Silent, Defect, Regent, Necrobinder | v0.111.0 | 11.0B decisions | `allchar_e2e_d11000_ema0999` |
+| `fool-v0115` | The Fool | v0.115.0 | `fool-v0114` plus 330M decisions on v0.115.0 | `fool_e2e_v0115_d330_ema0999` |
 | `fool-v0114` | The Fool | v0.114.0 | 1.65B decisions on v0.114.0 | `fool_e2e_v0114_d1650_ema0996` |
 | `fool` | The Fool | v0.113.0 | 850M decisions | `fool_e2e_d850_ema0996` |
 | `allchar-d4500` | Ironclad, Silent, Defect, Regent, Necrobinder | v0.111.0 | 4.5B decisions | `allchar_e2e_d4500_ema0999` |
@@ -33,8 +34,10 @@ fine-tune them, distil them into other models and redistribute the results.
 
 The hosts (the workbench, the advisor and the mod) use `allchar` for the
 five characters and, for The Fool, `fool-v0114` in a v0.114.0 game and
-`fool` in a v0.113.0 one. The v0.114.0 beta reworked The Fool; `fool-v0114`
-started from `fool` and trained on the new rules. `allchar` was trained on
+`fool` in a v0.113.0 one; the advisor and the mod play a v0.115.0 Fool game
+with `fool-v0115` (the workbench's Fool stays on v0.114.0). The v0.114.0
+beta reworked The Fool; `fool-v0114` started from `fool` and trained on the
+new rules, and `fool-v0115` is `fool-v0114` fine-tuned on v0.115.0's. `allchar` was trained on
 v0.111.0, and the hosts also serve it to v0.113.0 and v0.114.0 games.
 `allchar-d4500` is the previous `allchar` (release `weights-2026-11-23`);
 the `sts2-e2e` parity tests read it. `ironclad` is the final net of the
@@ -53,6 +56,10 @@ row, development seeds 160000000–160000999.
 | `allchar` | Silent | v0.111.0 | 68.2% | 61.1% |
 | `allchar` | Necrobinder | v0.111.0 | 61.2% | 54.8% |
 | `fool-v0114` | The Fool | v0.114.0 | 52.9% | 23.2% (`fool`) |
+
+On v0.115.0 runs, seeds 160001000–160001999, `fool-v0115` wins 52.3% and
+`fool-v0114` 49.6% (paired: 177 seeds won only by `fool-v0115`, 150 only by
+`fool-v0114`; not a significant difference).
 
 The rework made The Fool harder: `fool` wins 59.4% of v0.113.0 runs (500
 development seeds) but 23.2% of v0.114.0 ones. On v0.114.0 runs, `allchar`

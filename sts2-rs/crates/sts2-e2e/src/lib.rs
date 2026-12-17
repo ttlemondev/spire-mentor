@@ -20,6 +20,8 @@ pub mod env;
 pub mod intent_log;
 pub mod net;
 pub mod pyjson;
+pub mod rollout;
+pub mod rsearch;
 pub mod schema;
 pub mod sctx;
 pub mod snapshot;

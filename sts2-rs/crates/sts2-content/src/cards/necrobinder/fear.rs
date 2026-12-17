@@ -6,13 +6,17 @@ use super::prelude::*;
 // C# source: ../sts2-wiki/decompiled/v0.103.2/MegaCrit.Sts2.Core.Models.Cards/Fear.cs
 pub(crate) fn play_fear(state: &mut CombatState, target: Option<CreatureUid>) -> EffectResult {
     let t = target.expect("Fear: enemy target required");
-    // C# DamageVar(7), OnUpgrade Damage.UpgradeValueBy(1) → handled via the
-    // central card_upgrades_generated table (base_damage 7 → 8); read current_damage.
+    // v0.115.0 (Fear.cs:15-36): a Skill that only applies Vulnerable, 2 and
+    // 3 upgraded.
+    //
+    // [decompiled C# omitted — see the cited path]
     if state.game_version >= sts2_core::GameVersion::V0_115_0 {
         let vuln = if current_card_upgraded(state) { 3 } else { 2 };
         apply_power_to_enemy(state, t, PowerKind::Vulnerable, vuln);
         return EffectResult::Resolved;
     }
+    // C# DamageVar(7), OnUpgrade Damage.UpgradeValueBy(1) → handled via the
+    // central card_upgrades_generated table (base_damage 7 → 8); read current_damage.
     let dmg = current_damage(state);
     let _ = deal_damage_player_to_enemy(state, t, dmg);
     // C# PowerVar<VulnerablePower>(1); OnUpgrade Vulnerable.UpgradeValueBy(1) is a

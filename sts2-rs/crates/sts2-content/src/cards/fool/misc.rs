@@ -25,15 +25,14 @@ fn sadness_generated_this_combat(state: &CombatState) -> i32 {
 /// this combat.
 pub(crate) fn play_anguish(state: &mut CombatState, t: Option<CreatureUid>) -> EffectResult {
     let t = t.expect("Anguish: AnyEnemy-targeted");
-    let per = var(
-        state,
-        6,
-        if state.game_version >= sts2_core::GameVersion::V0_115_0 {
-            8
-        } else {
-            7
-        },
-    );
+    // v0.115.0 Anguish.cs: `CalculationBase` and `ExtraDamage` upgrade by
+    // 2 (was 1).
+    let up = if state.game_version >= sts2_core::GameVersion::V0_115_0 {
+        8
+    } else {
+        7
+    };
+    let per = var(state, 6, up);
     let dmg = per.saturating_add(per.saturating_mul(sadness_generated_this_combat(state)));
     let _ = deal_damage_player_to_enemy(state, t, dmg);
     EffectResult::Resolved

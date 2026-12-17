@@ -113,6 +113,8 @@ class TestSubsetIsClean:
         assert results, f"{event_id} presented no options at all"
         unexpected = _unexpected(results)
         assert not unexpected, "world failure(s):\n" + "\n".join(unexpected)
+        # The view contract: no option on any page held a fact only in its text.
+        assert [site for r in results for site in r.text_only_vars] == []
 
     def test_full_potion_belt_does_not_break_a_potion_reward(self) -> None:
         """``RewardsSet.Offer()`` asserts every offered reward was taken.

@@ -159,7 +159,7 @@ def test_the_harvested_boards_cover_what_the_rust_copy_once_lacked() -> None:
 
 
 def test_an_unsupported_build_is_refused_with_the_advisors_error() -> None:
-    board = _test_boards()[0] | {"game_version": "v0.200.0"}
+    board = _test_boards()[0] | {"game_version": "v0.99.0"}
     with pytest.raises(UnsupportedGameVersionError):
         combat_wire(board, character="Ironclad", ascension=0)
 

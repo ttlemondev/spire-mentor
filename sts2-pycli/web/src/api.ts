@@ -1727,6 +1727,9 @@ export const api = {
        *  rolled and potion swap on (ascension default 10) and drives it with
        *  the `e2e` brain. */
       e2e?: boolean;
+      /** With `e2e`: `"dread"` starts Ironclad's Dread student's run
+       *  (v0.114.0, ascension 10). */
+      game_mode?: "dread" | "blitz";
     }) =>
       apiFetch("/api/live/start-faithful", {
         method: "POST",

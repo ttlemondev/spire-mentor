@@ -25,7 +25,10 @@ from bench_agents.referee_game import host_answer
 
 
 class KeyedLocalGame:
-    def __init__(self, season_key: bytes, agent_id: str, episode_no: int) -> None:
+    def __init__(
+        self, season_key: bytes, agent_id: str, episode_no: int, game_mode: str = "standard"
+    ) -> None:
+        self.game_mode = game_mode
         os.environ["STS2_KEYED_RNG"] = "1"
         self.game = Game()
         self.proc = self.game.proc
@@ -47,6 +50,7 @@ class KeyedLocalGame:
             act1="roll",
             interactive_potion_swap=True,
             rng_key=self.key,
+            game_mode=None if self.game_mode == "standard" else self.game_mode,
         )
         return self._settle(state)
 

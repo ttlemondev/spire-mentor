@@ -192,9 +192,12 @@ class RsE2EEnv:
         rare: Any = None,
         detail: bool = False,
         f9_queue_max: int | None = None,
+        priv: bool = True,
     ) -> None:
         """`detail` adds `members`, `classes`, `act` and `floor` to every row (a per-row
-        copy the worker does not need); `f9_queue_max` overrides the F9 bound (module doc)."""
+        copy the worker does not need); `f9_queue_max` overrides the F9 bound (module doc);
+        `priv=False` tokenizes the policy arrays only (`tokens.encode(..., priv=False)`),
+        the student's input at evaluation (`rseval`)."""
         import sts2_rs
 
         self.cfg = cfg = cfg or EnvConfig()
@@ -221,6 +224,7 @@ class RsE2EEnv:
             "run_steps": int(cfg.max_run_steps),
             "fight_turns": int(cfg.max_fight_turns),
             "fight_decisions": int(cfg.max_fight_decisions),
+            "turn_decisions": int(cfg.max_turn_decisions),
             "run_decisions": int(cfg.max_run_decisions),
         }
         self._env = sts2_rs.E2eTrainEnv(
@@ -230,7 +234,7 @@ class RsE2EEnv:
             capture=self._on_capture is not None,
             f9_seed=f9_seed,
             f9_rate=float(cfg.f9_p),
-            priv_=True,
+            priv_=bool(priv),
             rare=rare,
             chars=factory.fill_chars(),
             caps=caps,

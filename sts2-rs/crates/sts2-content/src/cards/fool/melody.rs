@@ -37,11 +37,14 @@ pub(crate) fn play_harmonic_shield(
     state: &mut CombatState,
     _t: Option<CreatureUid>,
 ) -> EffectResult {
-    if state.game_version >= sts2_core::GameVersion::V0_115_0 {
-        // Models.Cards/HarmonicShield.cs: each gain fires its own hooks.
-        let amount = current_block(state);
+    // v0.115.0 HarmonicShield.cs: `BlockVar(5)` (+2), gained once plus once
+    // per melody held, each its own `GainBlock`.
+    //
+    // [decompiled C# omitted — see the cited path]
+    if super::helpers::v0115(state) {
         for _ in 0..=fool::melodies_this_turn(state) {
-            card_effects::gain_block_player(state, amount);
+            let b = current_block(state);
+            let _ = card_effects::gain_block_player(state, b);
         }
         return EffectResult::Resolved;
     }
@@ -72,14 +75,20 @@ pub(crate) fn play_rhythm_strike(state: &mut CombatState, t: Option<CreatureUid>
 }
 
 /// `SteadyCadence.cs`: attack (10, +3), then `Draw(MelodiesThisTurn)`.
+///
+/// v0.115.0: a Skill with no attack. It draws a card per melody held, then
+/// loses them all.
+///
+/// [decompiled C# omitted — see the cited path]
 pub(crate) fn play_steady_cadence(state: &mut CombatState, t: Option<CreatureUid>) -> EffectResult {
-    if state.game_version >= sts2_core::GameVersion::V0_115_0 {
+    if super::helpers::v0115(state) {
         let n = fool::melodies_this_turn(state);
         if n > 0 {
-            let suspended = state.pending_draw_resume.is_some();
+            let was_suspended = state.pending_draw_resume.is_some();
             let _ = sts2_core::cards::draw_via_state(state, n);
-            crate::cards::draw_then::after_draw(state, suspended, DrawThen::LoseMelodies);
+            crate::cards::draw_then::after_draw(state, was_suspended, DrawThen::None);
         }
+        fool::lose_all_melodies(state);
         return EffectResult::Resolved;
     }
     let t = target(t, "SteadyCadence");
@@ -213,37 +222,34 @@ pub(crate) fn play_cho_ki(state: &mut CombatState, _t: Option<CreatureUid>) -> E
 pub(crate) fn play_ki_chant(state: &mut CombatState, _t: Option<CreatureUid>) -> EffectResult {
     let count = usize::try_from(var(state, 3, 4)).unwrap_or(0);
     let had_choice = state.pending_choice.is_some();
+    let mut kept: SmallVec<[CardUid; 4]> = SmallVec::new();
     if state.player.draw.is_empty() {
         if !state.player.discard.is_empty() {
             state.shuffle_draw_pile();
         }
     } else if state.player.draw.len() < count && !state.player.discard.is_empty() {
-        let already: SmallVec<[CardUid; 4]> = state.player.draw.iter().copied().collect();
+        kept = state.player.draw.iter().copied().collect();
         state.shuffle_draw_pile();
-        for (i, &uid) in already.iter().enumerate() {
-            if let Some(pos) = state.player.draw.iter().position(|&u| u == uid) {
-                state.player.draw.remove(pos);
-                state.player.draw.insert(i, uid);
-            }
-        }
-        for &uid in already.iter().rev() {
-            sts2_core::cards::pin_top(&mut state.player, uid);
-        }
     }
     // The shuffle opened a Stratagem pick: C# awaits it inside
-    // `CardPileCmd.Shuffle`, then goes on. The kept cards are already back
-    // on top (one the pick takes simply leaves the pile, as `c.Pile ==
-    // drawPile` filters it in C#), so only the offer waits for the pick.
-    if !had_choice {
+    // `CardPileCmd.Shuffle`, and Biiig Hug's Soot after it, before the kept
+    // cards go back on top and the offer opens. Both wait for the pick.
+    if !had_choice && kept.len() <= 3 {
         if let Some(pc) = state.pending_choice.as_mut() {
             if pc.post_effect.is_none() {
+                let mut slots = [None; 3];
+                for (slot, &uid) in slots.iter_mut().zip(kept.iter()) {
+                    *slot = Some(uid);
+                }
                 pc.post_effect = Some(sts2_core::PostChoiceEffect::KiChantPick(
                     u8::try_from(count).unwrap_or(u8::MAX),
+                    slots,
                 ));
             }
             return EffectResult::Resolved;
         }
     }
+    sts2_core::fool::ki_chant_return_kept(state, &kept);
     sts2_core::fool::ki_chant_pick(state, count);
     EffectResult::Resolved
 }

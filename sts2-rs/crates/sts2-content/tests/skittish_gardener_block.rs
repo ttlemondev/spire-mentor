@@ -406,3 +406,28 @@ fn skittish_block_lands_before_a_post_attack_juggernaut_hit() {
     );
     assert_eq!(state.creatures[0].block, 6 - 5);
 }
+
+/// GH #2148: C# reads only the attack's FIRST result on the owner
+/// (`FirstOrDefault(r => r.Receiver == Owner)`, SkittishPower.cs:58). Rip and
+/// Tear's 7 into 10 block is fully blocked, so its second hit's 4 unblocked
+/// grants nothing; the next card may still trigger it.
+#[test]
+fn skittish_reads_only_the_first_hit_of_the_attack() {
+    let mut state = gardener_state(10);
+    let rip = push_card(&mut state, CardId::RipAndTear, 7);
+    state.player.hand.push(rip);
+    play(&mut state, 0);
+    assert_eq!(state.creatures[0].current_hp, 200 - 4);
+    assert_eq!(
+        state.creatures[0].block, 0,
+        "no grant: the first hit was blocked"
+    );
+    assert_eq!(skittish_counter(&state), 0, "the mark lasts one attack");
+    let strike = push_card(&mut state, CardId::StrikeIronclad, 5);
+    state.player.hand.push(strike);
+    play(&mut state, 0);
+    assert_eq!(
+        state.creatures[0].block, 6,
+        "the next attack's first hit grants"
+    );
+}

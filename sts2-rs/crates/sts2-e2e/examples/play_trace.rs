@@ -6,17 +6,17 @@
 //! ```text
 //! cargo run --release -p sts2-e2e --example play_trace -- WEIGHTS SEED_START N [THREADS]
 //! ```
-//! Seed strings are the decimal integers SEED_START..SEED_START+N; Ironclad A10.
+//! Seed strings are the decimal integers SEED_START..SEED_START+N; A10.
+//! `STS2_E2E_CHARACTER` (default Ironclad) names the character, as in `play`.
 use serde_json::{json, Value};
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, Mutex};
-use sts2_e2e::env::{new_run_from_game_seed_for, CharacterId, E2eEnv, Step};
+use sts2_e2e::env::{new_run_from_game_seed_for, parse_character_for, CharacterId, E2eEnv, Step};
 use sts2_e2e::net::{E2eNet, PolicyRow};
 use sts2_e2e::tokens::{encode_for, TokCache};
 
-fn play(net: &E2eNet, seed: i64) -> Value {
-    let rm =
-        new_run_from_game_seed_for(&seed.to_string(), CharacterId::Ironclad, 10).expect("seed");
+fn play(net: &E2eNet, seed: i64, character: CharacterId) -> Value {
+    let rm = new_run_from_game_seed_for(&seed.to_string(), character, 10).expect("seed");
     let mut env = E2eEnv::over_run(rm, seed);
     let mut cache = TokCache::new();
     let mut floors: Vec<Value> = Vec::new();
@@ -70,6 +70,11 @@ fn main() {
     let start: i64 = a[2].parse().unwrap();
     let n: i64 = a[3].parse().unwrap();
     let threads: usize = a.get(4).map_or(8, |s| s.parse().unwrap());
+    let character = parse_character_for(
+        &std::env::var("STS2_E2E_CHARACTER").unwrap_or_else(|_| "Ironclad".into()),
+        net.build().expect("weights build"),
+    )
+    .expect("STS2_E2E_CHARACTER");
     let next = Arc::new(AtomicI64::new(start));
     let out = Arc::new(Mutex::new(()));
     let hs: Vec<_> = (0..threads)
@@ -80,7 +85,7 @@ fn main() {
                 if s >= start + n {
                     break;
                 }
-                let r = play(&net, s);
+                let r = play(&net, s, character);
                 let _g = out.lock().unwrap();
                 println!("{r}");
             })

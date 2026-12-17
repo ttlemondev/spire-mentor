@@ -1309,8 +1309,16 @@ pub(crate) fn cross_character_attack_pool(state: &CombatState) -> SmallVec<[Card
     use sts2_core::potions::CharacterId;
 
     let version = state.game_version;
+    // From v0.115.0 the type is the build's: it made Fear and Steady
+    // Cadence Skills (`c.Type == CardType.Attack`, Splash.cs:31). Older
+    // builds keep the pools their sweeps were verified on.
     let eligible = |s: &CardSpec| -> bool {
-        s.card_type == sts2_core::cards::CardType::Attack
+        let card_type = if version >= sts2_core::GameVersion::V0_115_0 {
+            crate::cards::v0111::spec_for(*s, version).card_type
+        } else {
+            s.card_type
+        };
+        card_type == sts2_core::cards::CardType::Attack
             && !matches!(
                 s.rarity,
                 CardRarity::Basic | CardRarity::Ancient | CardRarity::Event

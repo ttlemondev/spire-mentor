@@ -227,6 +227,8 @@ LANE_ENVIRONMENT: dict[str, str] = {
     "MALLOC_TOP_PAD_": "268435456",
     "PYTORCH_CUDA_ALLOC_CONF": "expandable_segments:True",
 }
+if _build.GAME_MODES[0] != _build.GAME_MODE:  # a Dread lane (`STS2_E2E_GAME_MODE`)
+    LANE_ENVIRONMENT[_build.MODE_ENV] = _build.GAME_MODE
 GAME_VERSION = _build.GAME_VERSION
 
 # The thread caps every actor and eval worker starts under, whatever the lane's

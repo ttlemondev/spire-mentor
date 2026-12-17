@@ -89,6 +89,16 @@ pub(crate) fn jackpot_pool(state: &CombatState) -> SmallVec<[CardSpec; 64]> {
     // slice (no cost-0 Basic/Ancient/Event/MultiplayerOnly card, so equivalent
     // here). Bead `sts2-rs-q6bix`.
     let coop = crate::cards::pool_order::is_multiplayer(state);
+    // v0.115.0 moves a card of these pools onto cost 0 (Death
+    // March, DeathMarch.cs:30), so there the v0.107.1 pre-filter must let
+    // through a card the build's values make free; the re-check below drops
+    // the rest. Older builds keep the plain v0.107.1 filter.
+    let version = state.game_version;
+    let costs_zero = |s: &CardSpec| {
+        s.cost == 0
+            || (version >= sts2_core::GameVersion::V0_115_0
+                && crate::cards::v0111::pool_spec_of(*s, version).cost == 0)
+    };
     let mut pool: SmallVec<[CardSpec; 64]> = match state.player.character {
         // Co-op (GH #991): the character's co-op pool, already in the build's
         // values.
@@ -100,17 +110,17 @@ pub(crate) fn jackpot_pool(state: &CombatState) -> SmallVec<[CardSpec; 64]> {
         Some(CharacterId::Ironclad) => {
             crate::cards::ironclad::specs::ironclad_combat_generatable_specs()
                 .into_iter()
-                .filter(|s| s.cost == 0)
+                .filter(|s| costs_zero(s))
                 .collect()
         }
         Some(CharacterId::Silent) => crate::cards::silent::specs::silent_combat_generatable_specs()
             .into_iter()
-            .filter(|s| s.cost == 0)
+            .filter(|s| costs_zero(s))
             .collect(),
         Some(CharacterId::Defect) => DEFECT_SPECS
             .iter()
             .map(|f| f())
-            .filter(|s| s.cost == 0)
+            .filter(|s| costs_zero(s))
             .collect(),
         // Regent: the same `FilterForCombat`-filtered Regent pool the
         // potions / Discovery draw from (`combat_generatable_pool`, in
@@ -120,7 +130,7 @@ pub(crate) fn jackpot_pool(state: &CombatState) -> SmallVec<[CardSpec; 64]> {
         Some(CharacterId::Regent) => super::helpers::combat_generatable_pool(CharacterId::Regent)
             .iter()
             .copied()
-            .filter(|s| s.cost == 0)
+            .filter(|s| costs_zero(s))
             .collect(),
         // Necrobinder: the same `FilterForCombat`-filtered 88-card pool the
         // CallOfTheVoid generation draws from (`combat_generatable_pool`, in
@@ -132,7 +142,7 @@ pub(crate) fn jackpot_pool(state: &CombatState) -> SmallVec<[CardSpec; 64]> {
             super::helpers::combat_generatable_pool(CharacterId::Necrobinder)
                 .iter()
                 .copied()
-                .filter(|s| s.cost == 0)
+                .filter(|s| costs_zero(s))
                 .collect()
         }
         // v0.113.0 The Fool: the `FilterForCombat`-filtered Fool pool
@@ -151,7 +161,6 @@ pub(crate) fn jackpot_pool(state: &CombatState) -> SmallVec<[CardSpec; 64]> {
     // filtering the v0.107.1 cost-0 pool and re-checking the cost is the whole
     // difference; the spawned card takes the build's values in
     // `spawn_card_into_hand`.
-    let version = state.game_version;
     if !coop && crate::cards::v0111::is_v0111(version) {
         pool = pool
             .into_iter()

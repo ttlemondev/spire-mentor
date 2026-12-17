@@ -41,10 +41,16 @@ MODULES = {
     "v0.111.0": "static_tables_v0111",
     "v0.113.0": "static_tables_v0113",
     "v0.114.0": "static_tables_v0114",
+    "v0.115.0": "static_tables_v0115",
 }
 # The decompilation each build is generated from: the v0.113.0 engine follows the
 # v0.113.1 hotfix (GH #1535).
-DECOMPS = {"v0.111.0": "v0.111.0", "v0.113.0": "v0.113.1", "v0.114.0": "v0.114.0"}
+DECOMPS = {
+    "v0.111.0": "v0.111.0",
+    "v0.113.0": "v0.113.1",
+    "v0.114.0": "v0.114.0",
+    "v0.115.0": "v0.115.0",
+}
 _NEVER = re.compile(r"override bool ShowCounter\s*=>\s*false\s*;")
 _TYPE = re.compile(r":\s*base\(\s*-?\d+\s*,\s*CardType\.(\w+)")
 

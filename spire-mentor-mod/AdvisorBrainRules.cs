@@ -25,6 +25,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Text.Json;
 
 namespace SpireMentor;
@@ -150,11 +151,16 @@ internal static class AdvisorBrainRules
             return false;
         }
         string build = GameVersionFormat.Normalize(gameVersion) ?? GameVersionFormat.Default;
+        // The build the advisor plays this game on: the newest of its builds
+        // that is not above the game's. A hotfix plays on its base build
+        // (v0.113.1 matches a v0.113.0 target), a game newer than every
+        // build on the newest.
+        string? engine = GameVersionFormat.EngineBuild(build, targets.Select(t => t.GameVersion));
         foreach (InstinctTarget t in targets)
         {
-            // A hotfix plays on its base build, so v0.113.1 matches a v0.113.0 target.
-            if (string.Equals(t.Character, character.Trim(), StringComparison.OrdinalIgnoreCase) &&
-                GameVersionFormat.EngineBuild(build, new[] { t.GameVersion }) != null)
+            if (engine != null &&
+                string.Equals(t.Character, character.Trim(), StringComparison.OrdinalIgnoreCase) &&
+                GameVersionFormat.Normalize(t.GameVersion) == engine)
             {
                 return true;
             }

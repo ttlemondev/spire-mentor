@@ -2078,15 +2078,23 @@ fn trial_reject(state: &mut RunState) -> EventOutcome {
     }
 }
 
-fn trial_double_down(_state: &mut RunState) -> EventOutcome {
+fn trial_double_down(state: &mut RunState) -> EventOutcome {
     // `Trial.DoubleDown` (`Trial.cs:128-132`) only opens the abandon-run
     // CONFIRM popup — no run state changes. Live, confirming abandons the run
-    // and cancelling leaves the player on this page. The engine has no
-    // abandon path, and staying put would let a fixed policy loop forever, so
-    // this finishes the event with no effect — the same outcome the C#
-    // headless oracle produces (it no-ops the popup, sees the event did not
-    // advance, and force-finishes to the map). Parity mode only: agent mode
-    // does not offer the option (`withhold_abandon_run_options`, GH #1605).
+    // and cancelling leaves the player on this page.
+    //
+    // The Spire Bench referee confirms: the run ends as a loss at 0 HP
+    // (`game_over`, GH #2138), and a Rust referee
+    // (`offer_abandon_run_options`) does the same. Otherwise the engine has
+    // no abandon path, and staying put would let a fixed policy loop
+    // forever, so this finishes the event with no effect — the outcome the
+    // C# parity oracle produces (it no-ops the popup, sees the event did not
+    // advance, and force-finishes to the map). Agent mode does not offer the
+    // option (`withhold_abandon_run_options`, GH #1605).
+    if state.offer_abandon_run_options {
+        state.current_hp = 0;
+        return EventOutcome::finished("Doubled down; the run is abandoned.");
+    }
     EventOutcome::finished("Doubled down; the trial is abandoned.")
 }
 
@@ -2198,7 +2206,11 @@ fn trial_generate_options(state: &RunState, spec: &EventSpec) -> Vec<EventOption
         // Agent mode (GH #1605): Double Down is `ThatWillKillPlayerIf(_ =>
         // true)` and every live chooser withholds it while Accept survives,
         // so it is not offered. Parity mode keeps it, as the C# oracle does.
-        .filter(|o| !(state.withhold_abandon_run_options && o.option_id == "double_down"))
+        .filter(|o| {
+            !(state.withhold_abandon_run_options
+                && !state.offer_abandon_run_options
+                && o.option_id == "double_down")
+        })
         .collect()
 }
 

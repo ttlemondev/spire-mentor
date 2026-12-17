@@ -292,6 +292,9 @@ def play(
                 stats = send({"cmd": "referee_stats"}, record=False)
                 result["draws"] = stats.get("draws")
                 result["unclassified_fields"] = stats.get("unclassified_fields", [])
+                # The view contract's other checks (RefereeView, TextVars).
+                for check in ("mistyped_fields", "missing_fields", "text_only_vars"):
+                    result[check] = stats.get(check, [])
         except Exception as exc:  # one bad run must not stop the sweep
             result["error"] = f"{type(exc).__name__}: {exc}"
         finally:

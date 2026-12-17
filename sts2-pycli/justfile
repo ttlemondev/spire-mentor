@@ -192,7 +192,7 @@ regression-test: build-cs
 # left the per-PR gate on 2026-11-14 and gate-full on 2026-11-19 (GH #1572,
 # Steam no longer serves it): run `just test-107` on demand. A game version that ships is
 # an entry here; a build outside the gate rots silently.
-gate_builds := "v0.111.0 v0.113.0 v0.114.0"
+gate_builds := "v0.111.0 v0.113.0 v0.114.0 v0.115.0"
 
 # How many seeds the full-run parity sweeps walk in the per-PR gate
 # (`PARITY_SEEDS`; the full sweep, `just test-slow`, is 20).
@@ -398,6 +398,7 @@ build-cs-all:
     @just build-cs v0.111.0
     @just build-cs v0.113.0
     @just build-cs v0.114.0
+    @just build-cs v0.115.0
 
 # Build the native SimAdvisor (GH #1426): the Rust binary staged with its
 # nets and tables into dist/SimAdvisor/ (as SimAdvisor-<os>-<arch>, or
@@ -852,9 +853,51 @@ e2e-phone *args:
 bench-serve CONFIG PORT="8640":
     PYTHONPATH=python {{venv_python}} -m spire_bench.gateway --config {{CONFIG}} --port {{PORT}}
 
+# The gateway for agents on other machines: in a sandbox (no network, no home
+# folder), on SOCKET_DIR/gateway.sock, for a tunnel or proxy on this machine.
+# `--check` serves nothing and shows what the sandbox reaches.
+# ../spire-bench/PROTOCOL.md, "A gateway on the open internet".
+[positional-arguments]
+bench-serve-sandboxed CONFIG SOCKET_DIR *ARGS:
+    scripts/bench-serve-sandboxed.sh "$@"
+
 # Spire Bench random bot against a running gateway.
 bench-random-bot TOKEN *ARGS:
     PYTHONPATH=python {{venv_python}} -m spire_bench.client --token {{TOKEN}} {{ARGS}}
+
+# The registry of a gateway with `"registration": true`
+# (../spire-bench/PROTOCOL.md, "Registration and entries"). The operator
+# invites an author, who registers an agent and gets its token.
+
+# Operator: an invite code for an account, printed once (`--agents N` for more than one agent).
+bench-invite CONFIG ACCOUNT *ARGS:
+    PYTHONPATH=python {{venv_python}} -m spire_bench.registry {{CONFIG}} invite {{ACCOUNT}} {{ARGS}}
+
+# Operator: a new token for an agent, printed once; the old one stops working.
+bench-token CONFIG AGENT_ID:
+    PYTHONPATH=python {{venv_python}} -m spire_bench.registry {{CONFIG}} token {{AGENT_ID}}
+
+# Operator: take an agent's token away. Its id, its episodes and its entry stay.
+bench-revoke CONFIG AGENT_ID:
+    PYTHONPATH=python {{venv_python}} -m spire_bench.registry {{CONFIG}} revoke {{AGENT_ID}}
+
+# Operator: `just bench-registry bench.json list` shows the accounts and their agents.
+bench-registry CONFIG *ARGS:
+    PYTHONPATH=python {{venv_python}} -m spire_bench.registry {{CONFIG}} {{ARGS}}
+
+# Author: register an agent with the operator's invite; prints its token, once.
+bench-register URL INVITE AGENT_ID:
+    PYTHONPATH=python {{venv_python}} -m spire_bench.author register {{URL}} {{INVITE}} {{AGENT_ID}}
+
+# Author, with the token in SPIRE_BENCH_TOKEN:
+#   just bench-entry <url>                  # what the gateway holds
+#   just bench-entry <url> profile.json     # send the profile
+#   just bench-entry <url> --card card.json --character Regent --ascension 10
+
+# Author: show the agent's entry, or send its profile or a fidelity card.
+[positional-arguments]
+bench-entry URL *ARGS:
+    PYTHONPATH=python {{venv_python}} -m spire_bench.author entry "$@"
 
 # Replay Spire Bench transcripts once the season key is revealed.
 bench-verify SEASON_KEY +TRANSCRIPTS:
@@ -877,3 +920,22 @@ bench-verify-season REVEAL +TRANSCRIPTS:
 # The static leaderboard of a season, from verified transcripts only.
 bench-leaderboard REVEAL OUT_DIR +TRANSCRIPTS:
     PYTHONPATH=python {{venv_python}} -m spire_bench.leaderboard {{REVEAL}} {{OUT_DIR}} {{TRANSCRIPTS}}
+
+# The site of a season: standings, entries and fidelity cards as static pages
+# (../spire-bench/PROTOCOL.md, "Site"). Standings come from `--gateway <url>`
+# during a season and from `--leaderboard <leaderboard.json>` after the reveal.
+[positional-arguments]
+bench-site OUT_DIR *ARGS:
+    PYTHONPATH=python {{venv_python}} -m spire_bench.site "$@"
+
+# An adapter's fidelity card from a native and a through-view dump of the
+# same seeds (../spire-bench/ADAPTER-GUIDE.md, 2.6). Exits 1 on an incomplete
+# card: more failed episodes than the failure budget.
+[positional-arguments]
+bench-fidelity-card NATIVE VIEW *ARGS:
+    PYTHONPATH=python {{venv_python}} -m spire_bench.fidelity "$@"
+
+# The view contract's schema (../spire-bench/view-schema/<ver>.json), written
+# from the host's allow-list (RefereeView.cs). `--check` only compares.
+bench-view-schema ver=default_build *ARGS: (build-cs ver)
+    STS2_GAME_VERSION={{ver}} PYTHONPATH=python {{venv_python}} -m spire_bench.view_schema {{ARGS}}

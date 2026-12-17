@@ -225,7 +225,8 @@ def main(argv: list[str] | None = None) -> int:
     record = {
         "schema_version": SCHEMA_VERSION,
         "timestamp_utc": datetime.now(UTC).isoformat(),
-        "host": platform.node(),
+        # No host name: this file is in the public export (release/export_unit.py
+        # DENY_IDENTIFIERS). `platform` says what kind of machine measured it.
         "platform": platform.platform(),
         "git_sha": _git_sha(),
         "config": {

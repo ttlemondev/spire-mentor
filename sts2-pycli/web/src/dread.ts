@@ -9,8 +9,10 @@ import { t } from "./i18n";
  *  (GH #1347). */
 export type GameMode = "standard" | "dread" | "blitz";
 
-/** The one game build with Dread. */
+/** The first game build with Dread (Blitz arrived with it). */
 export const DREAD_GAME_VERSION = "v0.113.0";
+/** The builds a Dread run can be started on. */
+export const DREAD_GAME_VERSIONS: readonly string[] = [DREAD_GAME_VERSION, "v0.114.0"];
 
 /** The game's Dread screen always embarks at ascension 10. */
 export const DREAD_ASCENSION = 10;
@@ -19,7 +21,9 @@ export const DREAD_ASCENSION = 10;
  *  when it can. One short sentence, shown beside the disabled control. */
 export function dreadUnavailableReason(backend: string, gameVersion: string): string | null {
   if (backend !== "rust") return t("Dread needs the Rust engine.");
-  if (gameVersion !== DREAD_GAME_VERSION) return t("Dread needs game build {v}.", { v: DREAD_GAME_VERSION });
+  if (!DREAD_GAME_VERSIONS.includes(gameVersion)) {
+    return t("Dread needs game build {v}.", { v: DREAD_GAME_VERSIONS.join(" / ") });
+  }
   return null;
 }
 

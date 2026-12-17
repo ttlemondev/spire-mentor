@@ -232,3 +232,47 @@ fn a_human_run_still_withholds_trial_double_down() {
     assert!(resolve_by_index(&mut rm.run_state, idx).is_some());
     assert_eq!(option_ids(&rm.run_state), ["reject_accept"]);
 }
+
+/// The Spire Bench referee (the C# headless host) offers Double Down, and
+/// taking it abandons the run: `game_over` at 0 HP. A Rust referee
+/// (`offer_abandon_run_options`, GH #2138) does the same, and the policies
+/// are still told to drop it.
+#[test]
+fn a_referee_run_offers_trial_double_down_and_abandons_on_it() {
+    use sts2_content::events::dispatch::agent_withheld_event_options;
+    let mut rm = run(true, GameVersion::V0_111_0);
+    rm.run_state.offer_lethal_event_options = true;
+    rm.run_state.offer_abandon_run_options = true;
+    rm.run_state.enter_event_room(EventId::Trial);
+    let idx = option_ids(&rm.run_state)
+        .iter()
+        .position(|o| *o == "reject")
+        .expect("reject");
+    assert!(resolve_by_index(&mut rm.run_state, idx).is_some());
+    assert_eq!(option_ids(&rm.run_state), ["reject_accept", "double_down"]);
+    assert_eq!(agent_withheld_event_options(&rm.run_state), [1]);
+    let out = resolve_by_index(&mut rm.run_state, 1).expect("double down");
+    assert!(out.finished);
+    assert_eq!(rm.run_state.current_hp, 0);
+}
+
+/// Taken through the run loop, the abandoned run is over (a loss).
+#[test]
+fn a_referee_double_down_ends_the_run() {
+    use sts2_core::run_manager::RunAction;
+    let mut rm = run(true, GameVersion::V0_111_0);
+    rm.run_state.offer_lethal_event_options = true;
+    rm.run_state.offer_abandon_run_options = true;
+    rm.debug_enter_event(EventId::Trial, sts2_core::RunState::enter_event_room);
+    let reject = option_ids(&rm.run_state)
+        .iter()
+        .position(|o| *o == "reject")
+        .expect("reject");
+    rm.take_action(RunAction::EventChoice { idx: reject });
+    let dd = option_ids(&rm.run_state)
+        .iter()
+        .position(|o| *o == "double_down")
+        .expect("double down");
+    rm.take_action(RunAction::EventChoice { idx: dd });
+    assert!(rm.is_over(), "hp {}", rm.run_state.current_hp);
+}

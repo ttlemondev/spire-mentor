@@ -159,6 +159,8 @@ SCTX_TABLE_SIZES_BY_BUILD: Final[Mapping[str, Mapping[str, int]]] = {
     "v0.111.0": _SCTX_TABLE_SIZES_V0111,
     "v0.113.0": _SCTX_TABLE_SIZES_V0113,
     "v0.114.0": _SCTX_TABLE_SIZES_V0114,
+    # v0.115.0 adds no card, relic, potion, power or monster.
+    "v0.115.0": _SCTX_TABLE_SIZES_V0114,
 }
 SCTX_TABLE_SIZES: Final[Mapping[str, int]] = SCTX_TABLE_SIZES_BY_BUILD[_build.GAME_VERSION]
 SCTX_PAD: Final[tuple[int, ...]] = tuple(SCTX_TABLE_SIZES[s] - 1 for s in SCTX_SLOTS)
@@ -1376,6 +1378,13 @@ MAX_OPTIONS: Final = 64  # merged classes per decision, asserted
 MAX_MEMBERS: Final = 255  # raw legal actions per decision (uint8-safe), asserted
 MAX_FIGHT_TURNS: Final = 100  # capped fight = loss
 MAX_FIGHT_DECISIONS: Final = 1000
+# Stored decisions in one player turn (GH #2167). At the cap the env plays END_TURN in
+# place of the next decision that offers it, as the mod does at its own 50
+# (`SimCombatHandler.ActionCapPerTurn`): a legal infinite turn (Unceasing Top redrawing
+# one X-cost card at 0 energy) then ends the turn instead of running into
+# `MAX_FIGHT_DECISIONS` and losing the run. Not in `schema_spec`: it changes what the
+# env plays, not a tensor, so `schema_sha256` does not move.
+MAX_TURN_DECISIONS: Final = 50
 MAX_RUN_DECISIONS: Final = 6000
 CAP_ALARM_RATE: Final = 0.001
 MAX_MAPNODES: Final = 40

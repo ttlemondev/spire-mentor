@@ -317,9 +317,11 @@ impl Game {
     /// [`crate::e2e::CHARACTERS`]), v0.111.0, Neow start, the
     /// agent-decision flags, interactive potion swap ON and a ROLLED Act 1 —
     /// unlike [`Self::start_faithful`], which pins swap off.
-    /// The game build is forced to the student's (v0.111.0; v0.113.0 for
-    /// the Fool's net) whatever [`Self::game_version`] says (the caller's
-    /// session must be built in it).
+    /// The game build is forced to the student's (v0.111.0; v0.115.0 for
+    /// the Fool's net, v0.114.0 for Ironclad's Dread one) whatever
+    /// [`Self::game_version`] says (the caller's session must be built in
+    /// it). The run is in [`Self::game_mode`]: a Dread run for Ironclad's
+    /// Dread student, at ascension 10.
     #[cfg(feature = "e2e")]
     pub fn start_e2e(
         &mut self,
@@ -344,16 +346,24 @@ impl Game {
             Ok(c) => c,
             Err(e) => return err(e),
         };
-        // The student's build: v0.114.0 for the Fool's net (its run and its
-        // tables), else v0.111.0.
-        let _tables = sts2_e2e::build::Scope::enter(crate::e2e::build_for(who));
+        let mode = self.game_mode;
+        if let Err(e) = crate::e2e::check_mode(who, mode) {
+            return err(e);
+        }
+        let ascension = mode.forced_ascension().unwrap_or(ascension);
+        // The student's build: v0.115.0 for the Fool's net, v0.114.0 for
+        // Ironclad's Dread one (its run and its tables), else v0.111.0.
+        let _tables = sts2_e2e::build::Scope::enter(crate::e2e::build_for_run(who, mode));
         let rm = match seed {
             ModeSeed::Int(seed) => {
                 let seed = i64::from(*seed);
                 if !(0..1_i64 << 31).contains(&seed) {
                     return err(format!("e2e seed {seed} outside [0, 2**31)"));
                 }
-                sts2_e2e::env::new_run_for(seed, who, ascension)
+                sts2_e2e::env::new_run_for_mode(seed, who, ascension, mode)
+            }
+            ModeSeed::Game(_) if !mode.is_default() => {
+                return err("a game seed string starts a standard e2e run only");
             }
             ModeSeed::Game(s) => match sts2_e2e::env::new_run_from_game_seed_for(s, who, ascension)
             {

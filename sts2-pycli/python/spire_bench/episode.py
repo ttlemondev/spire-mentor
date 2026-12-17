@@ -9,6 +9,9 @@ Rules (``spire-bench/PROTOCOL.md``, "Gateway"):
   ``max_invalid`` refusals in a row the episode is lost.
 * No action within ``decision_deadline`` seconds, or no finish within
   ``run_deadline``, loses the episode.
+* A fight that reaches round ``max_rounds + 1`` loses the episode
+  (``stalemate``). The game has no round limit, and a deck that can only
+  block against an enemy it cannot kill never ends. ``None`` means no cap.
 * A host that fails to start, or a gateway restart, voids the episode: the
   referee failed and the agent could not have caused it.
 * A ``referee_fault`` (a draw that bypassed the keyed generator) or a host
@@ -35,7 +38,7 @@ from pathlib import Path
 from typing import Any
 
 from spire_bench.chain import add_reply, add_trigger, digest, new_chain
-from spire_bench.protocol import PROTOCOL_VERSION
+from spire_bench.protocol import PROTOCOL_VERSION, STANDARD, VIEW_VERSION
 from spire_bench.worker import RefereeWorker, WorkerError
 
 RUNNING = "running"
@@ -49,10 +52,37 @@ class Limits:
     decision_deadline: float = 600.0
     run_deadline: float = 6 * 3600.0
     max_invalid: int = 20
+    max_rounds: int | None = 100
+
+
+def past_round_cap(reply: dict[str, Any], max_rounds: int | None) -> bool:
+    """Whether ``reply`` is a combat turn past the round cap.
+
+    Only ``combat_play`` carries ``round``, and every round has one, so the
+    first such reply is the first turn of round ``max_rounds + 1``.
+    """
+    return (
+        max_rounds is not None
+        and reply.get("decision") == "combat_play"
+        and int(reply.get("round") or 0) > max_rounds
+    )
 
 
 def _digest(reply: dict[str, Any]) -> str:
+    """Protocol 0.2's reply digest: sha256 of the canonical JSON."""
     return digest(reply)
+
+
+def reply_digest(protocol: str, reply: dict[str, Any], raw: bytes) -> str:
+    """The receipt digest of one host reply under ``protocol``.
+
+    0.3 hashes the reply line the host sent (the engine hash pins the host,
+    so a replay sends the same bytes); 0.2 hashed a sorted re-encoding,
+    which cost the gateway more than any other step of a decision.
+    """
+    if protocol == "0.2":
+        return _digest(reply)
+    return hashlib.sha256(raw).hexdigest()
 
 
 @dataclass
@@ -66,6 +96,9 @@ class Episode:
     limits: Limits
     transcript_path: Path
     season_id: str | None = None
+    #: ``standard`` or ``dread``; only a Dread run names it in its header and
+    #: ``start_run`` (``chain.OPTIONAL_IDENTITY_FIELDS``).
+    game_mode: str = STANDARD
     worker: RefereeWorker | None = None
     seq: int = 0
     observation: dict[str, Any] | None = None
@@ -77,16 +110,29 @@ class Episode:
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     _chain: Any = None
     _last: tuple[int, dict[str, Any]] | None = None
+    _fh: Any = None
+    observation_raw: bytes | None = None
 
     # ── transcript ──────────────────────────────────────────────────────────
     def _write(self, row: dict[str, Any]) -> None:
-        with open(self.transcript_path, "a", encoding="utf-8") as fh:
-            fh.write(json.dumps(row, sort_keys=True) + "\n")
+        # One handle for the episode's life, flushed per row: reopening the
+        # file for every decision cost the gateway a few percent of its CPU.
+        if self._fh is None:
+            self._fh = open(self.transcript_path, "a", encoding="utf-8")
+        self._fh.write(json.dumps(row, sort_keys=True) + "\n")
+        self._fh.flush()
+        if row.get("type") == "end":
+            self._fh.close()
+            self._fh = None
 
-    def _record(self, cmd: dict[str, Any], reply: dict[str, Any]) -> None:
-        d = _digest(reply)
+    def _record(self, cmd: dict[str, Any], reply: dict[str, Any], raw: bytes) -> None:
+        d = reply_digest(PROTOCOL_VERSION, reply, raw)
         add_reply(self._chain, d)
-        self._write({"type": "command", "cmd": cmd, "reply_sha256": d, "t": time.time()})
+        row = {"type": "command", "cmd": cmd, "reply_sha256": d, "t": time.time()}
+        if cmd.get("cmd") == "start_run" and self.worker is not None:
+            # 0.3 hashes reply bytes; a replay on another runtime may differ.
+            row["host_runtime"] = getattr(self.worker, "runtime", None)
+        self._write(row)
 
     @property
     def fingerprint(self) -> str:
@@ -110,14 +156,22 @@ class Episode:
             "label": self.label,
             "game_version": game_version,
             "engine_hash": engine,
+            "view_version": VIEW_VERSION,
             "limits": {
                 "decision_deadline": self.limits.decision_deadline,
                 "run_deadline": self.limits.run_deadline,
                 "max_invalid": self.limits.max_invalid,
+                **(
+                    {"max_rounds": self.limits.max_rounds}
+                    if self.limits.max_rounds is not None
+                    else {}
+                ),
             },
             "season_id": self.season_id,
             "t": time.time(),
         }
+        if self.game_mode != STANDARD:
+            header["game_mode"] = self.game_mode
         self._chain = new_chain(header)
         self._write(header)
 
@@ -130,15 +184,19 @@ class Episode:
             "seed": self.label,
             "act1": "roll",
         }
+        if self.game_mode != STANDARD:
+            cmd["game_mode"] = self.game_mode
         try:
-            reply = await worker.send({**cmd, "rng_key": key_hex})
+            reply, raw = await worker.send_raw({**cmd, "rng_key": key_hex})
         except WorkerError as exc:
             await self.finish(VOID, "worker_error", detail=str(exc))
             return
-        self._record(cmd, reply)
-        await self._accept(reply, None)
+        self._record(cmd, reply, raw)
+        await self._accept(reply, None, raw)
 
-    async def _accept(self, reply: dict[str, Any], trigger: dict[str, Any] | None) -> None:
+    async def _accept(
+        self, reply: dict[str, Any], trigger: dict[str, Any] | None, raw: bytes
+    ) -> None:
         kind = reply.get("type")
         if kind != "decision":
             what = "referee_fault" if kind == "referee_fault" else "unexpected_reply"
@@ -149,10 +207,12 @@ class Episode:
                     LOST, f"{what}_during_action", trigger=trigger, detail=str(reply)[:500]
                 )
             return
-        self.observation = reply
+        self.observation, self.observation_raw = reply, raw
         self.decided_at = time.time()
         if reply.get("decision") == "game_over":
             await self.finish(WON if reply.get("victory") else LOST, "game_over")
+        elif past_round_cap(reply, self.limits.max_rounds):
+            await self.finish(LOST, "stalemate")
 
     async def finish(
         self,
@@ -209,6 +269,20 @@ class Episode:
             out["outcome"] = {"status": self.status, "reason": self.reason}
         return out
 
+    def encode(self, view: dict[str, Any]) -> bytes:
+        """``view`` as JSON bytes, the observation spliced in as the host sent it.
+
+        A view's observation is always the episode's current one (nothing
+        moves it but a step, which makes a new view), so its raw line is
+        forwarded instead of re-encoding the parsed reply.
+        """
+        obs = view.get("observation")
+        if obs is None or obs is not self.observation or self.observation_raw is None:
+            return json.dumps(view).encode()
+        rest = {k: v for k, v in view.items() if k != "observation"}
+        head = json.dumps(rest).encode()
+        return head[:-1] + b', "observation": ' + self.observation_raw + b"}"
+
     async def step(self, seq: int, action: str, args: dict[str, Any] | None) -> dict[str, Any]:
         async with self.lock:
             if self._last is not None and seq == self._last[0]:
@@ -222,7 +296,7 @@ class Episode:
             if args:
                 cmd["args"] = args
             try:
-                reply = await self.worker.send(cmd)
+                reply, raw = await self.worker.send_raw(cmd)
             except WorkerError as exc:
                 # The trigger joins the chain, so the agent's last receipt
                 # covers the action the referee blames.
@@ -235,7 +309,7 @@ class Episode:
                     failure=exc.kind,
                 )
                 return self.view()
-            self._record(cmd, reply)
+            self._record(cmd, reply, raw)
             if reply.get("type") == "error":
                 self.invalid_streak += 1
                 if self.invalid_streak >= self.limits.max_invalid:
@@ -245,7 +319,7 @@ class Episode:
             self.invalid_streak = 0
             applied = self.seq
             self.seq += 1
-            await self._accept(reply, cmd)
+            await self._accept(reply, cmd, raw)
             out = self.view()
             self._last = (applied, out)
             return out

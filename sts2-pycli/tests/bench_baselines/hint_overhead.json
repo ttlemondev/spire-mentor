@@ -8,7 +8,6 @@
     "threads": 1
   },
   "git_sha": "fa7b13fef1307b5668d4cc77475066fe4a0c317f",
-  "host": "a4000-224n3",
   "max_ms": 12.293,
   "p50_ms": 8.124,
   "p95_ms": 9.845,

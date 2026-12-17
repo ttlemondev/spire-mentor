@@ -39,6 +39,8 @@ xxhash-rust = { workspace = true }
 # std SipHash `DefaultHasher` — same ephemeral-cache-key contract, much
 # cheaper per byte on the per-node-expansion hash path.
 ahash = { workspace = true }
+# Referee keyed RNG (GH #2131): HMAC-SHA256 streams, `dotnet_rng.rs`.
+sha2 = "0.10"
 # Optional global allocator. Set as `#[global_allocator]` via the
 # `sts2_core::alloc::MiMalloc` reexport when the `mimalloc` feature is on.
 mimalloc = { version = "0.1", default-features = false, optional = true }

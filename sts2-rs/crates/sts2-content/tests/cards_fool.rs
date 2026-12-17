@@ -1678,3 +1678,88 @@ fn glam_trick_shot_without_an_arrow_at_play_start_is_discarded() {
     assert!(s.player.hand.is_empty());
     assert!(s.player.discard.contains(&uid));
 }
+
+fn draw_card_ids(state: &CombatState) -> Vec<CardId> {
+    state
+        .player
+        .draw
+        .iter()
+        .map(|u| state.cards[u.get() as usize - 1].card_id)
+        .collect()
+}
+
+fn pick_from_draw(state: &mut CombatState, id: CardId) {
+    let pc = state.pending_choice.as_ref().expect("Stratagem pick");
+    assert_eq!(pc.kind, sts2_core::ChoiceKind::AddFromDrawToHand);
+    let i = pc
+        .options
+        .iter()
+        .position(|o| o.card_id == id)
+        .expect("offered");
+    let _ = sts2_core::resolve_choice_atomic_apply(state, &[u8::try_from(i).unwrap()]);
+}
+
+/// KiChant.cs puts the kept draw cards back on top only after
+/// `CardPileCmd.Shuffle` returns, and that awaits all of `Hook.AfterShuffle`:
+/// the Stratagem pick, then Biiig Hug's Soot at `Rng.Shuffle.NextInt(n + 1)`.
+/// So the Soot lands in the pile with the kept card still where the shuffle
+/// put it. Rust put the kept card on top before the pick, which moved the
+/// Soot's landing slot by one (parity Fool v0.114.0 whole run 3235, act3
+/// combat@879: Cho Barbs and Soot swapped in the draw pile).
+#[test]
+fn ki_chant_puts_the_kept_card_back_after_the_shuffle_hooks() {
+    let discard = [
+        CardId::StrikeFool,
+        CardId::DefendFool,
+        CardId::Vitriol,
+        CardId::FoolishShot,
+        CardId::QuickShot,
+        CardId::Bolas,
+    ];
+    for seed in 0..16 {
+        let setup = |s: &mut CombatState| {
+            s.run_rng = sts2_core::run_rng_set::RunRngSet::new(seed);
+            let id = NonZeroU32::new(1).expect("nz");
+            s.relics.push(sts2_core::Relic {
+                id,
+                kind: sts2_core::RelicKind::BiiigHug,
+                counter: 0,
+                is_wax: false,
+                is_melted: false,
+            });
+            add_player_power(s, 95, PowerKind::Stratagem, 1);
+            for id in discard {
+                push_discard(s, id);
+            }
+        };
+        let mut s = fool_state();
+        setup(&mut s);
+        push_draw(&mut s, CardId::Jest);
+        // The twin shuffles the same list (discard, then the old draw card)
+        // with nothing to put back on top.
+        let mut twin = fool_state();
+        setup(&mut twin);
+        push_discard(&mut twin, CardId::Jest);
+
+        play(&mut s, CardId::KiChant, false, None);
+        twin.shuffle_draw_pile();
+        assert_eq!(
+            draw_card_ids(&s),
+            draw_card_ids(&twin),
+            "seed {seed}: Jest stays where the shuffle put it during the pick"
+        );
+        pick_from_draw(&mut s, CardId::Vitriol);
+        pick_from_draw(&mut twin, CardId::Vitriol);
+        let mut want = draw_card_ids(&twin);
+        let jest = want.iter().position(|&c| c == CardId::Jest).expect("Jest");
+        want.remove(jest);
+        want.insert(0, CardId::Jest);
+        assert_eq!(
+            draw_card_ids(&s),
+            want,
+            "seed {seed}: Soot placed first, then Jest back on top"
+        );
+        let pc = s.pending_choice.as_ref().expect("KiChant's top-3 select");
+        assert_eq!(pc.kind, sts2_core::ChoiceKind::AddFromDrawByType);
+    }
+}

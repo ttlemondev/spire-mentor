@@ -271,6 +271,7 @@ fn instinct_advise_combat<'py>(
         &state,
         &cfg,
         core,
+        None,
         &mut log,
     );
     let out = match out {

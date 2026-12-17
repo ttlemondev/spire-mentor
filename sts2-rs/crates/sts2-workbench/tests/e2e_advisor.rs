@@ -464,3 +464,57 @@ fn the_hosts_advisor_preference_follows_every_run_it_can_advise() {
         .expect_err("unknown");
     assert_eq!(err.status, 400);
 }
+
+/// A hand-played Dread Ironclad run on v0.114.0 takes Ironclad's Dread
+/// student as its advisor: the 424 names the Dread file, and with the net
+/// loaded the advice is the student's. A Dread run the student cannot read
+/// (v0.113.0, or another character) refuses the e2e advisor.
+#[test]
+fn the_e2e_advisor_reads_a_hand_played_dread_ironclad_run() {
+    let dread = |who: &str, version: &str| json!({"character": who, "seed": "X", "game_version": version, "game_mode": "dread"});
+    let mut wb = new_wb();
+    for (who, version) in [("Ironclad", "v0.113.0"), ("Silent", "v0.114.0")] {
+        call(&mut wb, "POST", "/api/live/start", dread(who, version));
+        let err = wb
+            .call("POST", "/api/live/run-mode", &json!({"advisor": "e2e"}))
+            .expect_err("no student reads this Dread run");
+        assert_eq!(err.status, 400, "{who} {version}: {}", err.detail);
+    }
+
+    call(
+        &mut wb,
+        "POST",
+        "/api/live/start",
+        dread("Ironclad", "v0.114.0"),
+    );
+    let cfg = call(
+        &mut wb,
+        "POST",
+        "/api/live/run-mode",
+        json!({"advisor": "e2e"}),
+    );
+    assert_eq!(cfg["advisor"], json!("e2e"));
+    let err = wb
+        .call("POST", "/api/live/e2e-advice", &json!({}))
+        .expect_err("no Dread net yet");
+    assert_eq!(err.status, 424);
+    assert!(
+        err.detail.contains(sts2_workbench::e2e::E2E_DREAD_FILE),
+        "{}",
+        err.detail
+    );
+
+    let p = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../../sts2-pycli/data/e2e")
+        .join(Workbench::e2e_dread_file());
+    let Ok(bytes) = std::fs::read(p) else {
+        eprintln!("skipped: no shipped Dread e2e weights");
+        return;
+    };
+    wb.load_e2e(&bytes).expect("load");
+    let advice = call(&mut wb, "POST", "/api/live/e2e-advice", json!({}));
+    assert!(advice["error"].is_null(), "{}", advice["error"]);
+    let state = call(&mut wb, "GET", "/api/live/state", Value::Null);
+    assert_eq!(state["state"]["game_mode"], json!("dread"));
+    assert_eq!(state["state"]["game_version"], json!("v0.114.0"));
+}

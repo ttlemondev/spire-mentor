@@ -264,3 +264,59 @@ fn rebound_before_corruption_is_spent_on_an_exhausted_skill() {
     );
     assert_eq!(state.player_power_amount(PowerKind::Rebound), 0);
 }
+
+/// GH #2148: from v0.111.0 Shining Strike's own result location is the draw
+/// top (`ShiningStrike.GetResultLocationForCardPlay`), so Rebound changes
+/// nothing and keeps its stack. On v0.107.1 the card's result is Discard
+/// (its `OnPlay` moves it itself), and Rebound spends a stack.
+#[test]
+fn shining_strike_spends_rebound_only_on_v0107() {
+    for (version, left) in [
+        (sts2_core::GameVersion::V0_107_1, 0),
+        (sts2_core::GameVersion::V0_111_0, 1),
+        (sts2_core::GameVersion::V0_114_0, 1),
+    ] {
+        let (mut state, strike) = state_with_card_in_hand(CardId::ShiningStrike);
+        state.game_version = version;
+        apply_player_power(&mut state, PowerKind::Rebound, 1);
+
+        let _ = sts2_core::combat_loop::play_card(&mut state, 0, Some(0));
+
+        assert_eq!(state.player.draw.first(), Some(&strike), "{version:?}");
+        assert_eq!(
+            state.player_power_amount(PowerKind::Rebound),
+            left,
+            "{version:?}"
+        );
+    }
+}
+
+/// GH #2148: `FeralPower.AfterApplied` seeds its tally from this turn's
+/// `CardPlayStartedEntry` rows, one per play iteration. A 0-cost Claw doubled
+/// by Echo Form counts twice, so Feral(2) applied afterwards has no returns
+/// left and the next 0-cost Claw goes to discard.
+#[test]
+fn feral_counts_an_echoed_zero_cost_attack_twice() {
+    let (mut state, _) = state_with_card_in_hand(CardId::Claw);
+    let second = add_to_hand(&mut state, CardId::Claw);
+    apply_player_power(&mut state, PowerKind::EchoForm, 1);
+
+    let _ = sts2_core::combat_loop::play_card(&mut state, 0, Some(0));
+    apply_player_power(&mut state, PowerKind::Feral, 2);
+    let idx = u8::try_from(
+        state
+            .player
+            .hand
+            .iter()
+            .position(|u| *u == second)
+            .expect("second Claw in hand"),
+    )
+    .expect("fits");
+    let _ = sts2_core::combat_loop::play_card(&mut state, idx, Some(0));
+
+    assert!(
+        !state.player.hand.contains(&second),
+        "Feral has no returns left"
+    );
+    assert!(state.player.discard.contains(&second));
+}

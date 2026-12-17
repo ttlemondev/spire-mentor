@@ -70,8 +70,10 @@ FOOL_WEIGHTS_RELPATH = Path("data/e2e/fool_e2e_d850_ema0996.e2ew")
 FOOL_GAME_VERSION = "v0.113.0"
 #: The Fool's v0.114.0 student (the rework, GH #1924): it plays v0.114.0 games.
 FOOL_V0114_WEIGHTS_RELPATH = Path("data/e2e/fool_e2e_v0114_d1650_ema0996.e2ew")
+#: The Fool's v0.115.0 student (GH #2197): it plays v0.115.0 games and later ones.
+FOOL_V0115_WEIGHTS_RELPATH = Path("data/e2e/fool_e2e_v0115_d330_ema0999.e2ew")
 #: The live builds Instinct plays the Fool on, each with that build's net.
-FOOL_GAME_VERSIONS: tuple[str, ...] = ("v0.113.0", "v0.114.0")
+FOOL_GAME_VERSIONS: tuple[str, ...] = ("v0.113.0", "v0.114.0", "v0.115.0")
 
 #: The characters the all-character student plays (GH #1197: one net for all
 #: five). The Fool has its own net (:data:`FOOL_WEIGHTS_RELPATH`).
@@ -83,7 +85,7 @@ INSTINCT_GAME_VERSION = "v0.111.0"
 #: The live builds Instinct answers for. The student plays each on that
 #: build's own rules (:func:`engine_game_version`), as it already did in a
 #: fight: the fight mirror always ran the live build.
-INSTINCT_GAME_VERSIONS: tuple[str, ...] = ("v0.111.0", "v0.113.0", "v0.114.0")
+INSTINCT_GAME_VERSIONS: tuple[str, ...] = ("v0.111.0", "v0.113.0", "v0.114.0", "v0.115.0")
 
 
 def engine_game_version(state: dict[str, Any]) -> str:
@@ -132,6 +134,10 @@ def default_fool_weights_path() -> Path:
 
 def default_fool_v0114_weights_path() -> Path:
     return runtime_paths.data_root() / FOOL_V0114_WEIGHTS_RELPATH
+
+
+def default_fool_v0115_weights_path() -> Path:
+    return runtime_paths.data_root() / FOOL_V0115_WEIGHTS_RELPATH
 
 
 def _norm_char(raw: Any) -> str:
@@ -235,12 +241,14 @@ class InstinctAdvisor:
         weights: Path | None = None,
         fool_weights: Path | None = None,
         fool_v0114_weights: Path | None = None,
+        fool_v0115_weights: Path | None = None,
     ) -> None:
         self._weights = weights or default_weights_path()
         self._fool_weights = fool_weights or default_fool_weights_path()
         self._fool_v0114_weights = fool_v0114_weights or default_fool_v0114_weights_path()
+        self._fool_v0115_weights = fool_v0115_weights or default_fool_v0115_weights_path()
         self._core = sts2_rs.InstinctAdvisorCore(
-            self._weights, self._fool_weights, self._fool_v0114_weights
+            self._weights, self._fool_weights, self._fool_v0114_weights, self._fool_v0115_weights
         )
 
     @staticmethod

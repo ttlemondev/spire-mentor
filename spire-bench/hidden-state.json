@@ -1,0 +1,68 @@
+{
+ "view_version": "0.6",
+ "hidden": [
+  {
+   "id": "rng",
+   "what": "Every random stream: its seed and how many draws it made",
+   "withheld": ["rng"],
+   "constrained_by": [],
+   "fill": "fresh",
+   "carry": false
+  },
+  {
+   "id": "draw_order",
+   "what": "The order of the draw pile",
+   "withheld": ["draw_pile[].index"],
+   "constrained_by": ["draw_pile[]", "draw_pile_top[]", "draw_pile_bottom[]", "draw_pile_count"],
+   "fill": "sample",
+   "carry": false
+  },
+  {
+   "id": "enemy_moves",
+   "what": "An enemy's move log, its forced next move and the id of its current move",
+   "withheld": [
+    "enemies[].ai", "enemies[].move_state",
+    "dead_enemies[].ai", "dead_enemies[].move_state",
+    "removed_enemies[].ai", "removed_enemies[].move_state"
+   ],
+   "constrained_by": ["enemies[].id", "enemies[].intents[]", "enemies[].powers[]", "round", "encounter_id"],
+   "fill": "infer",
+   "carry": true
+  },
+  {
+   "id": "enemy_private",
+   "what": "Counters a monster keeps to itself: the bot the Fabricator built last, the Knowledge Demon's curse count",
+   "withheld": [
+    "enemies[].fabricator_last_spawned", "enemies[].curse_of_knowledge_counter",
+    "dead_enemies[].fabricator_last_spawned", "dead_enemies[].curse_of_knowledge_counter",
+    "removed_enemies[].fabricator_last_spawned", "removed_enemies[].curse_of_knowledge_counter"
+   ],
+   "constrained_by": ["enemies[].id", "enemies[].combat_id", "enemies[].intents[]", "round"],
+   "fill": "infer",
+   "carry": true
+  },
+  {
+   "id": "future",
+   "what": "What has not been shown yet: room contents, rewards, shop stock, event outcomes, the next act",
+   "withheld": [],
+   "constrained_by": ["map.rows[][].type", "map.boss", "map.second_boss", "context"],
+   "fill": "sample",
+   "carry": false
+  },
+  {
+   "id": "pools",
+   "what": "The relics, cards and potions the run can still give, and the odds counters that move with each reward",
+   "withheld": [],
+   "constrained_by": ["player.deck[]", "player.relics[]", "player.potions[]", "rewards[]", "cards[]", "relics[]", "potions[]"],
+   "fill": "infer",
+   "carry": true
+  }
+ ],
+ "duplicates": ["map.type", "map.context"],
+ "text": ["name", "description", "title", "label", "act_name", "event_name", "text", "enchantment", "affliction"],
+ "unordered": ["draw_pile"],
+ "random_after_step": {
+  "contents": ["hand", "draw_pile", "discard_pile", "exhaust_pile", "play_pile"],
+  "ignored": ["draw_pile_top", "draw_pile_bottom"]
+ }
+}

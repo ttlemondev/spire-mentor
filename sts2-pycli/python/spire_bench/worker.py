@@ -15,6 +15,8 @@ from typing import Any
 
 import sts2_client
 
+from spire_bench.protocol import VIEW_VERSION
+
 # The host refuses every other command in referee mode; the gateway only ever
 # sends these.
 _ALLOWED = {"start_run", "action", "quit"}
@@ -63,6 +65,8 @@ class RefereeWorker:
         self._proc = proc
         self._timeout = reply_timeout
         self.world_errors = 0
+        #: The host's .NET runtime version (its ready line), or None.
+        self.runtime: str | None = None
         self._stderr_task = asyncio.create_task(self._drain_stderr())
 
     @classmethod
@@ -90,6 +94,12 @@ class RefereeWorker:
         if ready.get("type") != "ready" or ready.get("referee") is not True:
             await worker.close()
             raise WorkerError(f"host did not start in referee mode: {ready}", "start")
+        if ready.get("view_version") != VIEW_VERSION:
+            await worker.close()
+            raise WorkerError(
+                f"host speaks view {ready.get('view_version')}, this code {VIEW_VERSION}", "start"
+            )
+        worker.runtime = ready.get("runtime")
         return worker
 
     async def _drain_stderr(self) -> None:
@@ -100,6 +110,14 @@ class RefereeWorker:
                 self.world_errors += 1
 
     async def _read(self) -> dict[str, Any]:
+        return (await self._read_raw())[0]
+
+    async def _read_raw(self) -> tuple[dict[str, Any], bytes]:
+        """The host's next reply, parsed, and the line it came in (stripped).
+
+        The line is what protocol 0.3 hashes into the receipt and what the
+        gateway forwards to the agent, so it is never re-encoded.
+        """
         stream = self._proc.stdout
         assert stream is not None
         while True:
@@ -109,11 +127,15 @@ class RefereeWorker:
                 raise WorkerError("host did not answer in time", "timeout") from exc
             if not line:
                 raise WorkerError("host exited", "exited")
-            text = line.decode("utf-8", "replace").strip()
-            if text.startswith("{"):
-                return json.loads(text)
+            raw = line.strip()
+            if raw.startswith(b"{"):
+                return json.loads(raw), raw
 
     async def send(self, cmd: dict[str, Any]) -> dict[str, Any]:
+        return (await self.send_raw(cmd))[0]
+
+    async def send_raw(self, cmd: dict[str, Any]) -> tuple[dict[str, Any], bytes]:
+        """Send ``cmd``; the reply, parsed, and its raw line."""
         if cmd.get("cmd") not in _ALLOWED:
             raise ValueError(f"command not allowed on a referee worker: {cmd.get('cmd')}")
         stdin = self._proc.stdin
@@ -123,7 +145,7 @@ class RefereeWorker:
             await stdin.drain()
         except (BrokenPipeError, ConnectionResetError) as exc:
             raise WorkerError("host pipe closed", "exited") from exc
-        return await self._read()
+        return await self._read_raw()
 
     async def close(self) -> None:
         if self._proc.returncode is None:

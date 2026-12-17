@@ -149,7 +149,7 @@ class TestCombatCallSites:
 
 def _unsupported_build_fight() -> list[dict[str, Any]]:
     """A combat decision from a game build no engine exists for (GH #807)."""
-    return [{**_combat_fixture(), "game_version": "v9.9.9"}, {"type": "run_complete"}]
+    return [{**_combat_fixture(), "game_version": "v0.99.0"}, {"type": "run_complete"}]
 
 
 class TestUnsupportedBuildIsRefused:
@@ -161,7 +161,7 @@ class TestUnsupportedBuildIsRefused:
         import realgame_mcts as rm
         from realgame_adapter import UnsupportedGameVersionError
 
-        with pytest.raises(UnsupportedGameVersionError, match=r"v9\.9\.9"):
+        with pytest.raises(UnsupportedGameVersionError, match=r"v0\.99\.0"):
             rm.pick_combat_action_mcts(_unsupported_build_fight()[0], tiny_cfg, random.Random(0))
 
     def test_mcts_driver_refuses(self, tmp_path, monkeypatch, tiny_cfg) -> None:

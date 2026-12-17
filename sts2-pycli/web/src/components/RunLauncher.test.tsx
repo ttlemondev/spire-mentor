@@ -201,7 +201,7 @@ describe("RunLauncher", () => {
   it("disables Dread with a short reason on another build or engine", () => {
     const first = renderLauncher({ onGameMode: vi.fn(), gameVersions: DREAD_BUILDS, gameVersion: "v0.111.0" });
     expect(screen.getByRole("radio", { name: "Dread" })).toBeDisabled();
-    expect(screen.getByTestId("dread-note")).toHaveTextContent("Dread needs game build v0.113.0.");
+    expect(screen.getByTestId("dread-note")).toHaveTextContent("Dread needs game build v0.113.0 / v0.114.0.");
     first.unmount();
     // A remembered Dread pick does not apply where Dread cannot run.
     renderLauncher({
@@ -229,6 +229,34 @@ describe("RunLauncher", () => {
     expect(screen.getByText(/AI runs are standard runs/)).toBeInTheDocument();
     fireEvent.click(screen.getByRole("radio", { name: "Standard" }));
     expect(props.onGameMode).toHaveBeenCalledWith("standard");
+  });
+
+  it("offers one AI run in Dread: Instinct as Ironclad, on its own net's build", () => {
+    const builds = [...DREAD_BUILDS, "v0.114.0"];
+    const dread = { onGameMode: vi.fn(), gameMode: "dread" as const, gameVersions: builds, e2eAvailable: true };
+    // Dread runs on v0.114.0 too; Instinct's Dread student plays Ironclad there.
+    const ic = renderLauncher({ ...dread, gameVersion: "v0.114.0", offCombatBrain: "e2e", onAdvisor: vi.fn() });
+    expect(screen.getByRole("radio", { name: "Dread" })).toHaveAttribute("aria-checked", "true");
+    expect(screen.getByRole("button", { name: "Watch the AI play" })).toBeEnabled();
+    expect(screen.getByTestId("e2e-note")).toHaveTextContent("Ironclad · v0.114.0");
+    expect(screen.getByText(/Instinct plays Dread as Ironclad with a net of its own/)).toBeInTheDocument();
+    expect(screen.getByRole("combobox", { name: "advisor" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Watch the AI play" }));
+    expect(ic.props.onWatch).toHaveBeenCalled();
+    ic.unmount();
+    // The engine forces the student's build, so the v0.113.0 pick can watch too;
+    // a hand-played v0.113.0 Dread run has no Instinct advisor.
+    const v113 = renderLauncher({ ...dread, gameVersion: "v0.113.0", offCombatBrain: "e2e", onAdvisor: vi.fn() });
+    expect(screen.getByRole("button", { name: "Watch the AI play" })).toBeEnabled();
+    expect(screen.queryByRole("combobox", { name: "advisor" })).toBeNull();
+    v113.unmount();
+    // Another character or the heuristic brain: no AI run in Dread.
+    const silent = renderLauncher({ ...dread, gameVersion: "v0.114.0", offCombatBrain: "e2e", character: "Silent" });
+    expect(screen.getByRole("button", { name: "Watch the AI play" })).toBeDisabled();
+    expect(screen.getByText(/The only AI run in Dread is Instinct as Ironclad/)).toBeInTheDocument();
+    silent.unmount();
+    renderLauncher({ ...dread, gameVersion: "v0.114.0", offCombatBrain: "heuristic" });
+    expect(screen.getByRole("button", { name: "Watch the AI play" })).toBeDisabled();
   });
 
   // ---- Blitz mode (GH #1347) ----

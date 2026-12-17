@@ -63,6 +63,8 @@ class Program
         // code can draw. See RefereeRng.
         if (Referee.Keyed)
             RefereeRng.Install();
+        // GH #2125 diagnostic: STS2_RNG_LOG=<dir> logs every draw.
+        RngLog.Install();
 
         // GH #1283: count every error the game swallows (all modes).
         HostFaults.InstallGameHooks();
@@ -81,6 +83,11 @@ class Program
             // The game build this oracle links against (GH #789); the Python
             // client checks it against the version it asked for.
             ["game_version"] = HeadlessPaths.GameVersion,
+            // The version of the referee's view contract (RefereeView).
+            ["view_version"] = RefereeView.ViewVersion,
+            // The .NET runtime replies are serialized by. Spire Bench 0.3
+            // receipts hash reply bytes, so a transcript records it.
+            ["runtime"] = System.Environment.Version.ToString(),
         });
 
         string? line;
@@ -93,7 +100,10 @@ class Program
             try
             {
                 var cmd = JsonSerializer.Deserialize<JsonElement>(line);
+                if (RngLog.On && cmd.TryGetProperty("cmd", out var cn) && cn.GetString() == "start_run")
+                    RngLog.Mark(cmd.TryGetProperty("seed", out var sd) ? sd.GetString() : null, Referee.Keyed);
                 result = HandleCommand(sim, cmd);
+                RngLog.Flush();
             }
             catch (JsonException ex)
             {
@@ -243,6 +253,11 @@ class Program
             {
                 var stats = RefereeRng.Stats();
                 stats["unclassified_fields"] = RefereeView.UnclassifiedFields();
+                // The view contract's other two checks (paths only), and the
+                // text variables no rule turned into data.
+                stats["mistyped_fields"] = RefereeView.MistypedFields();
+                stats["missing_fields"] = RefereeView.MissingFields();
+                stats["text_only_vars"] = TextVars.Unresolved();
                 return stats;
             }
             if (cmdType == "start_run" && ExperimentHooks.Vanilla)
@@ -391,6 +406,17 @@ class Program
             case "dump_events":
                 return sim.DumpEvents();
 
+            case "dump_text_vars":
+                return sim.DumpTextVars();
+
+            case "dump_view_schema":
+                return new Dictionary<string, object?>
+                {
+                    ["type"] = "view_schema",
+                    ["schema"] = RefereeView.Schema(HeadlessPaths.GameVersion),
+                    ["untyped"] = RefereeView.UntypedFields(),
+                };
+
             case "set_player":
             {
                 var args = new Dictionary<string, JsonElement>();
@@ -405,6 +431,15 @@ class Program
                 var encounter = cmd.TryGetProperty("encounter", out var enc) ? enc.GetString() : null;
                 var eventId = cmd.TryGetProperty("event", out var ev) ? ev.GetString() : null;
                 return sim.EnterRoom(roomType, encounter, eventId);
+            }
+
+            case "load_public_state":
+            {
+                // The Spire Bench reference loader (PublicStateLoader.cs).
+                if (!cmd.TryGetProperty("observation", out var observation) || observation.ValueKind != JsonValueKind.Object)
+                    return new Dictionary<string, object?> { ["type"] = "error", ["message"] = "load_public_state needs an observation" };
+                long fillSeed = cmd.TryGetProperty("fill_seed", out var fs) ? fs.GetInt64() : 0;
+                return sim.LoadPublicState(observation, fillSeed);
             }
 
             case "set_draw_order":

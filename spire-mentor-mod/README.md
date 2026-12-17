@@ -138,7 +138,12 @@ it. The item's title, tags and dependencies are in
 `packaging/workshop/workshop.json`, its page text in
 `packaging/workshop/description.bbcode`, its preview image in
 `packaging/workshop/image.png` (Steam needs it under 1 MB), and its id in
-`packaging/workshop/mod_id.txt` once the first upload has created it. To
+`packaging/workshop/mod_id.txt` once the first upload has created it.
+Mega Crit reviews every upload against its
+[mod rules](https://megacrit.com/sts2-mod-rules/) before players get it:
+`workshop.ps1 -Status` asks the review service about the last upload
+(uploader 0.3.0 or later; it reads `packaging/workshop/uploaded_content.txt`,
+which `-Upload` writes and you commit). To
 test the subscribed copy, remove `<game>/mods/SpireMentor/` first: the
 game disables a Workshop mod whose id is also in the local mods folder
 (`ModManager.cs:296`).

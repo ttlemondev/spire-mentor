@@ -786,7 +786,20 @@ fn reset_seat_for_turn(state: &mut CombatState) {
     // use `reset_per_turn` so the combat-wide
     // `unblocked_damage_received_this_combat` counter (consumed by
     // TearAsunder's `CalculatedHits`) survives the turn boundary.
+    //
+    // A live Feral keeps last turn's `zeroCostAttacksPlayed` through the
+    // hand draw: `FeralPower.AfterSideTurnStart` resets it only after
+    // `SetupPlayerTurn` (v0.111.0 CombatManager.cs:773-785), so a 0-cost
+    // Attack auto-played off the draw (Hellraiser) is judged against last
+    // turn's tally. [`fire_after_side_turn_start`] resets it. Without Feral
+    // the tally is `AfterApplied`'s count of this turn's 0-energy Attack
+    // plays, which starts at the turn boundary.
+    let feral_tally = (state.player_power_amount(crate::PowerKind::Feral) > 0)
+        .then_some(state.combat_log.zero_cost_attacks_played_this_turn);
     state.combat_log.reset_per_turn();
+    if let Some(tally) = feral_tally {
+        state.combat_log.zero_cost_attacks_played_this_turn = tally;
+    }
     // Bead `sts2-rs-zlx.3`: reset the per-turn Shiv counter for
     // PhantomBlades. Mirrors the Python `_shiv_played_this_turn = False`
     // reset in `PhantomBladesPower.before_side_turn_start`
@@ -1970,6 +1983,14 @@ fn relic_side_dispatch(
 /// DemonForm / PrepTime / CreativeAi). Skips the folded `AfterPlayerTurnStart`
 /// kinds (those are dispatched in the cluster). Bead `sts2-rs-o0rz3`.
 fn fire_after_side_turn_start(state: &mut CombatState) {
+    // `FeralPower.AfterSideTurnStart` (FeralPower.cs:68-77): the owner's
+    // side starting its turn resets `zeroCostAttacksPlayed`, after the hand
+    // draw (see `reset_seat_for_turn`). Loadout Defect v0.111.0 5618: a
+    // Momentum Strike Hellraiser auto-played off the draw took Feral's slot,
+    // and the reset freed it for the hand play.
+    if state.player_power_amount(crate::PowerKind::Feral) > 0 {
+        state.combat_log.zero_cost_attacks_played_this_turn = 0;
+    }
     fire_side_turn_start_listeners(state, Side::Player);
 }
 
@@ -2180,9 +2201,12 @@ fn run_after_player_turn_start_cluster(
                     // `SignalPlayerChoiceBegun`, which pauses `SetupPlayerTurn`.
                     // `StartTurn` then runs `AfterSideTurnStart` (Furnace's
                     // Forge) and Plasma before the pick transforms anything
-                    // (v0.111.0 `CombatManager.cs:779-785`). The options were
-                    // listed before the pause (`CardSelectCmd.cs:839`), so they
-                    // are built first. A forge onto a held Sovereign Blade must
+                    // (v0.111.0 `CombatManager.cs:779-785`). `FromHand` lists
+                    // the hand AFTER the pause returns (`CardSelectCmd.cs:833-839`),
+                    // so the screen opens first and the side walk's
+                    // `refresh_hand_choice_after_side_walk` adds the cards
+                    // Crossbow and Furnace put in hand meanwhile (GH #2146, as
+                    // #2098 did for Tyranny's order). A forge onto a held Sovereign Blade must
                     // land before Entropy transforms it, or Furnace mints a
                     // fresh blade (GH #1642, Regent AP1000). The pick then
                     // suspends the cluster as Tyranny's does, and the resolver
@@ -2203,11 +2227,6 @@ fn run_after_player_turn_start_cluster(
                                 })
                             })
                             .collect();
-                        let side_turn_start_fired =
-                            fire_side_turn_start_on_setup_pause(state, side_turn_start_fired);
-                        if combat_is_ending(state) {
-                            return setup_pause_or_combat_end(state);
-                        }
                         let sel = u8::try_from(take).unwrap_or(u8::MAX);
                         state.open_hand_choice(crate::PendingChoice {
                             kind: crate::ChoiceKind::TransformInHandToMinionSacrifice,
@@ -2218,6 +2237,8 @@ fn run_after_player_turn_start_cluster(
                             post_effect: Some(crate::PostChoiceEffect::TransformToRandom),
                             picked: smallvec::SmallVec::new(),
                         });
+                        let side_turn_start_fired =
+                            fire_side_turn_start_on_setup_pause(state, side_turn_start_fired);
                         // As Tyranny's: a no-op autoplay at `idx = i`, so the
                         // resume continues at `i + 1`.
                         state.pending_cluster_resume = Some(crate::PendingClusterResume {
@@ -4256,11 +4277,25 @@ fn run_turn_end_in_hand_cards(
         // is dead we must surface that to the caller before further
         // pipeline stages (retain compute, flush, after_turn_end) run.
         if state.is_over {
-            return if state.player_won {
-                StepResult::CombatWon
-            } else {
-                StepResult::CombatLost
-            };
+            if state.player_won {
+                return StepResult::CombatWon;
+            }
+            // C# `DoTurnEndCards` has no death check: every later card still
+            // resolves. Their damage finds a dead player, but Debt's gold
+            // loss lands on the game-over state (GH #2148).
+            for &later in &turn_end_cards[i + 1..] {
+                if state.player.hand.contains(&later)
+                    && state.cards[later.0.get() as usize - 1].card_id == cards::CardId::Debt
+                {
+                    let _ = execute_turn_end_in_hand_effect(
+                        state,
+                        later,
+                        cards::CardId::Debt,
+                        cards_in_hand_at_turn_end,
+                    );
+                }
+            }
+            return StepResult::CombatLost;
         }
         let _ = lost;
 
@@ -6718,12 +6753,16 @@ fn attacker_suck_amount(state: &CombatState, attacker: CreatureUid) -> i32 {
 /// pet-OWNER's duplicate results, so the hit still counts through the pet's
 /// own `UnblockedDamage` — i.e. an Osty-redirected hit that costs the pet HP
 /// is a counted hit.
+///
+/// v0.115.0 SuckPower.cs:32-43 counts only a non-pet receiver, so a hit the
+/// pet takes alone is not a counted hit:
+///
+/// [decompiled C# omitted — see the cited path]
 fn player_side_hp(state: &CombatState) -> i32 {
-    // v0.115.0 Models.Powers/SuckPower.cs excludes pet damage.
-    if state.game_version >= crate::GameVersion::V0_115_0 {
-        return state.player.current_hp;
-    }
     let mut hp = state.player.current_hp;
+    if state.game_version >= crate::GameVersion::V0_115_0 {
+        return hp;
+    }
     if let Some(pet) = state.player.pet_uid {
         if let Some(c) = state.creatures.iter().find(|c| c.id == pet.0) {
             hp += c.current_hp;
@@ -7270,6 +7309,7 @@ fn apply_wuppy_hp_loss(state: &mut CombatState, idx: usize, lost: i32) {
         // false for it) and keeps `WuppysLoyaltyPower`. `Hook.AfterDeath`
         // reaches Melancholy, which counts any creature's death.
         state.reduce_melancholy_cost_on_death();
+        hooks::compost_after_own_side_death(state);
     }
 }
 
@@ -7296,6 +7336,7 @@ fn osty_result_tail(
     // `damage.rs`, so fire the Melancholy rider here.
     if osty_died {
         state.reduce_melancholy_cost_on_death();
+        hooks::compost_after_own_side_death(state);
     }
 }
 
@@ -7379,8 +7420,12 @@ pub fn apply_damage_to_player(
     // `ModifyHpLost` stage, each HP loss, as a dry run), fires this hook
     // (:334), then applies the amounts (`ApplyDamageResults`, :596-615): see
     // `damage::apply_damage_with_final_impl`. Earlier builds fired it first.
+    // v0.115.0 works it out again after the hook (CreatureCmd.cs:334-336, see
+    // `damage::apply_damage_with_final_impl`): the v0.114.0 result model,
+    // read off the state the hook left.
     let results_first = state.game_version >= crate::GameVersion::V0_114_0;
-    if !results_first {
+    let hook_before_results = !results_first || state.game_version >= crate::GameVersion::V0_115_0;
+    if hook_before_results {
         hooks::dispatch_before_damage_received(state, &ctx);
     }
 
@@ -7561,7 +7606,9 @@ pub fn apply_damage_to_player(
         // `BeforeDamageReceived` (Thorns), then `ApplyDamageResults`
         // (CreatureCmd.cs:596-615): Wuppy's HP, the block, the BeforeOsty
         // reactions, the Osty's HP, the AfterOsty ones (Buffer's stack).
-        hooks::dispatch_before_damage_received(state, &ctx);
+        if !hook_before_results {
+            hooks::dispatch_before_damage_received(state, &ctx);
+        }
         if let Some((idx, lost)) = wuppy_hit {
             apply_wuppy_hp_loss(state, idx, lost);
         }
@@ -7791,34 +7838,13 @@ pub fn apply_damage_to_player(
         }
     }
 
+    // Regent `ReflectPower.AfterDamageReceived` (C# ReflectPower.cs:24) needs
+    // the blocked amount (`absorbed` = C# `result.BlockedDamage`), which the
+    // generic listener arms have no channel for, so the player-hit dispatch
+    // takes it and runs Reflect among the player's powers, before the relics.
+    // A killed player skips the hook, and with it Reflect.
     if !killed {
-        hooks::dispatch_after_damage_received(state, &ctx, modified_hp_loss);
-    }
-    // Regent `ReflectPower.AfterDamageReceived` (C# ReflectPower.cs:24): when
-    // the player's block absorbs part of a POWERED attack, reflect the BLOCKED
-    // amount back at the dealer as Unpowered damage, dealt by the player. The
-    // generic `after_damage_received` listener arms can't host this — they have
-    // no blocked-amount channel — so it fires here at the player-received
-    // chokepoint with `absorbed` (= C# `result.BlockedDamage`) in scope, the
-    // same pattern as the NecroMastery reflect above. No-ops once the player is
-    // dead (C# `CreatureCmd.Damage` skips a dead dealer, CreatureCmd.cs:122).
-    if state.player.current_hp > 0 && state.player_power_amount(crate::PowerKind::Reflect) > 0 {
-        let reflect_amt = crate::powers::regent::reflect_damage_to_dealer(
-            absorbed,
-            !matches!(dealer, CreatureRef::Player),
-            props.is_powered(),
-        );
-        if reflect_amt > 0 {
-            hooks::apply_effect(
-                state,
-                hooks::Effect::DealHpLoss {
-                    dealer: CreatureRef::Player,
-                    target: dealer,
-                    amount: reflect_amt,
-                    props: ValueProps::UNPOWERED,
-                },
-            );
-        }
+        hooks::dispatch_after_damage_received_to_player(state, &ctx, modified_hp_loss, absorbed);
     }
     if osty_results_last {
         osty_result_tail(
@@ -10832,6 +10858,24 @@ fn feral_claims_result_location(
     redirect
 }
 
+/// A replay iteration (Echo Form, Replay, Glam, ...) of a 0-energy Attack
+/// while no Feral is live. C# records a `CardPlayStartedEntry` per play
+/// iteration, and `FeralPower.AfterApplied` seeds its tally by counting them,
+/// so each replay counts like a play of its own; the first iteration went
+/// through [`feral_claims_result_location`]. With Feral live the tally moves
+/// only when Feral redirects, which it decides once per play.
+fn note_feral_tally_replay(state: &mut CombatState, card_type: cards::CardType, energy_value: i32) {
+    if card_type == cards::CardType::Attack
+        && energy_value == 0
+        && state.player_power_amount(crate::PowerKind::Feral) <= 0
+    {
+        state.combat_log.zero_cost_attacks_played_this_turn = state
+            .combat_log
+            .zero_cost_attacks_played_this_turn
+            .saturating_add(1);
+    }
+}
+
 /// ReboundPower's result-location redirect, decided at play START and its
 /// stack spent on the spot: a hand play (GH #1907) and an auto-play (GH
 /// #2044, from [`resolve_auto_played_card_inner`]) alike. C#
@@ -10856,9 +10900,10 @@ fn feral_claims_result_location(
 /// application order, giving every listener that changed the location its
 /// After hook (v0.114.0 Hook.cs:1601-1615): so they keep the stack only when
 /// applied before Rebound; after it, the card still goes where they send it
-/// but Rebound is spent too (GH #2045). Shining Strike's
-/// result is Discard (its `OnPlay` moves it to the draw top itself), so it
-/// does spend a stack, as in C#.
+/// but Rebound is spent too (GH #2045). Shining Strike's result is Discard
+/// on v0.107.1 (its `OnPlay` moves it to the draw top itself), so it spends a
+/// stack there. From v0.111.0 its `GetResultLocationForCardPlay` returns the
+/// draw top, Rebound changes nothing and keeps the stack (GH #2148).
 fn rebound_claims_result_location(
     state: &mut CombatState,
     card: &cards::Card,
@@ -10872,6 +10917,8 @@ fn rebound_claims_result_location(
         || card.card_type == cards::CardType::Power
         || card.combat_var(VarKey::IsDupe) != 0
         || crate::card_effects::card_exhausts_inst(card)
+        || (card.card_id == cards::CardId::ShiningStrike
+            && state.game_version >= crate::GameVersion::V0_111_0)
         || (feral_returns_to_hand && !rebound_listens_before(state, crate::PowerKind::Feral))
         || (card.card_type == cards::CardType::Skill
             && corruption_active
@@ -11664,6 +11711,7 @@ fn finish_card_play_tail(state: &mut CombatState, fin: &mut CardPlayFinish) -> S
         // Strike under Sloth(3) blocks the Bash that Stampede auto-plays).
         state.player.card_plays_started_this_turn =
             state.player.card_plays_started_this_turn.saturating_add(1);
+        note_feral_tally_replay(state, card.card_type, fin.resolved_cost);
         crate::fool::note_play_started(state, card_uid);
         // Stomp's shave is a `BeforeCardPlayed` hook — pre-body, once per
         // replay iteration (see the initial-play site above).
@@ -11771,6 +11819,7 @@ fn finish_card_play_tail(state: &mut CombatState, fin: &mut CardPlayFinish) -> S
             // same as the `extra_plays` loop above.
             state.player.card_plays_started_this_turn =
                 state.player.card_plays_started_this_turn.saturating_add(1);
+            note_feral_tally_replay(state, card.card_type, fin.resolved_cost);
             crate::fool::note_play_started(state, card_uid);
             // Bead `sts2-rs-stomp`: Stomp's shave is a `BeforeCardPlayed`
             // hook — pre-body, once per Echo replay (see the initial-play
@@ -14705,6 +14754,7 @@ fn finish_auto_played_card_tail(state: &mut CombatState, fin: AutoPlayFinish) ->
             // same as the hand-play `extra_plays` loop.
             state.player.card_plays_started_this_turn =
                 state.player.card_plays_started_this_turn.saturating_add(1);
+            note_feral_tally_replay(state, top_card_type, auto_energy_value);
             crate::fool::note_play_started(state, top_uid);
             hooks::latch_vigor_at_play_start(state, top_uid);
             crate::fool::latch_stretch_at_play_start(state, top_uid);
@@ -19932,6 +19982,85 @@ mod tests {
             0,
             "Buffer 1 -> 0 (consumed + removed) after one absorbed hit",
         );
+    }
+
+    /// `ReflectPower.AfterDamageReceived` is one of the player's powers, and
+    /// C# `Hook.AfterDamageReceived` visits the player's powers before the
+    /// player's relics. A partly blocked hit whose Reflect kills the last
+    /// enemy ends the combat before Centennial Puzzle looks
+    /// (`CombatManager.IsInProgress`), so the Puzzle draws nothing and stays
+    /// unused (parity Regent v0.111.0 whole run 3170: Rust drew three
+    /// Confused-costed cards first, putting its cost stream three ahead).
+    #[test]
+    #[serial_test::serial(global_registry)]
+    fn a_reflect_kill_ends_the_combat_before_centennial_puzzle_draws() {
+        use std::num::NonZeroU32;
+        crate::relic_effects::ensure_installed();
+        let mut state = CombatState {
+            game_version: crate::GameVersion::V0_111_0,
+            ..CombatState::default()
+        };
+        state.player.current_hp = 50;
+        state.player.max_hp = 50;
+        state.player.block = 15;
+        let pid = NonZeroU32::new(1).expect("nz");
+        state.powers.push(crate::Power {
+            id: pid,
+            kind: crate::PowerKind::Reflect,
+            amount: 1,
+            counter: 0,
+            applier: None,
+            skip_next_tick: false,
+        });
+        state.player.powers.push(crate::PowerUid(pid));
+        state.relics.push(crate::Relic {
+            id: NonZeroU32::new(100).expect("nz"),
+            kind: crate::RelicKind::CentennialPuzzle,
+            counter: 0,
+            is_wax: false,
+            is_melted: false,
+        });
+        for raw in 1..=5 {
+            let uid = CardUid::new(raw).expect("nz");
+            state.cards.push(crate::cards::Card {
+                uid,
+                card_id: crate::cards::CardId::StrikeIronclad,
+                cost: crate::CardEnergyCost::new(1),
+                card_type: crate::cards::CardType::Attack,
+                ..crate::cards::Card::pod_defaults()
+            });
+            state.player.draw.push(uid);
+        }
+        let eid = NonZeroU32::new(2).expect("nz");
+        state.creatures.push(crate::Creature {
+            id: eid,
+            current_hp: 1,
+            max_hp: 30,
+            block: 0,
+            powers: smallvec::SmallVec::new(),
+            species: Some(crate::MonsterKind::Nibbit),
+            intent: None,
+            intent_history: crate::IntentHistory::default(),
+            monster_id: crate::MonsterId("Nibbit"),
+            ai: None,
+        });
+        state.enemy_uids.push(crate::CreatureUid(eid));
+
+        // 25 powered: 15 blocked (reflected, lethal), 10 unblocked.
+        let _ = apply_damage_to_player(
+            &mut state,
+            CreatureRef::Enemy(CreatureUid::new(2).unwrap()),
+            25,
+            ValueProps::MOVE,
+            None,
+        );
+        assert_eq!(state.player.current_hp, 40, "10 unblocked");
+        assert_eq!(state.creatures[0].current_hp, 0, "Reflect killed it");
+        assert!(
+            state.player.hand.is_empty(),
+            "Centennial Puzzle drew nothing"
+        );
+        assert_eq!(state.player.draw.len(), 5);
     }
 
     /// Regent `ReflectPower`: a powered enemy attack absorbed by the player's
@@ -26215,6 +26344,24 @@ mod tests {
             state.gold, 40,
             "DEBT must lose 10 gold from live combat gold"
         );
+    }
+
+    /// GH #2148: C# `DoTurnEndCards` resolves every turn-end card, even after
+    /// one killed the player, so a Debt after a lethal Bad Luck still takes
+    /// its 10 gold (Spire Bench Silent: game over at 199 gold, not 209).
+    #[test]
+    fn turn_end_debt_after_a_lethal_curse_still_takes_gold() {
+        let mut state = state_with_curse_in_hand(CardId::BadLuck);
+        state.player.current_hp = 10;
+        state.gold = 50;
+        let uid = CardUid::new(2).expect("non-zero");
+        state.cards.push(mk_curse(uid, CardId::Debt));
+        state.player.hand.push(uid);
+
+        let result = end_player_turn_phase_two(&mut state);
+
+        assert_eq!(result, StepResult::CombatLost);
+        assert_eq!(state.gold, 40);
     }
 
     /// DEBT clamp case: when gold < 10, lose only what's available

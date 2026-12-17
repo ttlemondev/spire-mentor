@@ -574,3 +574,56 @@ fn before_combat_start_relics_fire_in_equip_order() {
         }
     }
 }
+
+// ── Feral's tally resets after the turn-start draw ─────────────────────────
+
+/// `FeralPower.AfterSideTurnStart` resets `zeroCostAttacksPlayed`, and
+/// `CombatManager.StartTurn` runs it only after `SetupPlayerTurn` has drawn
+/// the hand (v0.111.0 CombatManager.cs:773-785; v0.107.1 :509-524). A 0-cost
+/// Strike that Hellraiser auto-plays off the draw is still judged against
+/// LAST turn's tally:
+/// - last turn's slot unspent: the auto-play takes it and returns to hand,
+///   then the reset frees it again, so the same Strike played by hand
+///   returns too (loadout Defect v0.111.0 5618 act2 combat@406);
+/// - last turn's slot spent: the auto-play finds no slot and is discarded.
+#[test]
+#[serial_test::serial(global_registry)]
+fn feral_tally_resets_after_the_turn_start_draw() {
+    for version in VERSIONS {
+        for spent_last_turn in [false, true] {
+            let mut draw = vec![CardId::StrikeIronclad];
+            draw.extend([CardId::DefendIronclad; 6]);
+            let mut state = at_turn_start(version, 200, &draw);
+            let strike = state.player.draw[0];
+            state.cards[strike.get() as usize - 1].cost = sts2_core::CardEnergyCost::new(0);
+            give_player_power(&mut state, PowerKind::Feral, 1);
+            give_player_power(&mut state, PowerKind::Hellraiser, 1);
+            state.combat_log.zero_cost_attacks_played_this_turn = u16::from(spent_last_turn);
+            let _ = sts2_core::combat_loop::start_player_turn(&mut state);
+            let tag = format!("{version:?} spent_last_turn={spent_last_turn}");
+            if spent_last_turn {
+                assert!(
+                    state.player.discard.contains(&strike),
+                    "{tag}: no slot left, the auto-played Strike is discarded"
+                );
+                continue;
+            }
+            let idx = state
+                .player
+                .hand
+                .iter()
+                .position(|&u| u == strike)
+                .unwrap_or_else(|| panic!("{tag}: the auto-played Strike returned to hand"));
+            let _ = sts2_core::combat_loop::play_card(
+                &mut state,
+                u8::try_from(idx).expect("u8"),
+                Some(0),
+            );
+            assert_eq!(
+                state.player.hand.first(),
+                Some(&strike),
+                "{tag}: the reset freed the slot, so the hand play returns too"
+            );
+        }
+    }
+}

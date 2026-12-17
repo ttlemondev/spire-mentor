@@ -141,6 +141,12 @@ pub const MAX_MEMBERS: usize = 255;
 pub const MAX_FIGHT_TURNS: i64 = 100;
 /// Stored decisions per fight (`MAX_FIGHT_DECISIONS`).
 pub const MAX_FIGHT_DECISIONS: usize = 1000;
+/// Stored decisions in one player turn (`MAX_TURN_DECISIONS`, GH #2167).
+/// At the cap the env plays END_TURN in place of the next decision that
+/// offers it, as the mod does at its own 50 (`ActionCapPerTurn`): a legal
+/// infinite turn ends instead of running into [`MAX_FIGHT_DECISIONS`] and
+/// losing the run. Not part of the schema hash.
+pub const MAX_TURN_DECISIONS: usize = 50;
 /// Stored decisions per run (`MAX_RUN_DECISIONS`).
 pub const MAX_RUN_DECISIONS: usize = 6000;
 

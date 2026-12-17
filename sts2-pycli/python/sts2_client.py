@@ -45,7 +45,13 @@ DEFAULT_GAME_VERSION = "v0.111.0"
 #: New files always name their build, so nothing new depends on this.
 LEGACY_GAME_VERSION = "v0.107.1"
 #: Every build the oracle can be compiled for (mirrors the csproj check).
-SUPPORTED_GAME_VERSIONS: tuple[str, ...] = ("v0.107.1", "v0.111.0", "v0.113.0", "v0.114.0")
+SUPPORTED_GAME_VERSIONS: tuple[str, ...] = (
+    "v0.107.1",
+    "v0.111.0",
+    "v0.113.0",
+    "v0.114.0",
+    "v0.115.0",
+)
 #: Steam beta builds whose content the engine has only partly ported: the
 #: advisor answers on them, and labels the answer approximate (GH #1303).
 #: v0.113.0's port landed with #1319 (run level) and #1330 (The Fool's cards);
@@ -56,13 +62,6 @@ GAME_VERSION_ENV = "STS2_GAME_VERSION"
 
 _BUILD_RE = re.compile(r"v(\d{1,9})\.(\d{1,9})\.(\d{1,9})")
 
-#: Game lines the engine has no build of yet, each with the build it plays
-#: on: ``(major, minor)`` -> engine build, for every patch of the line.
-#: Empty while every released line has a build (v0.114.x played as v0.113.0
-#: this way until GH #1924).
-#: Rust twin: ``game_version::PLAYS_AS``; mod twin: ``GameVersionFormat.PlaysAs``.
-PLAYS_AS: dict[tuple[int, int], str] = {}
-
 
 def hotfix_base(version: str) -> str | None:
     """The supported build a hotfix of it plays on, or None.
@@ -71,17 +70,15 @@ def hotfix_base(version: str) -> str | None:
     (``v0.113.1`` after ``v0.113.0``). The game ships those as bug-fix
     updates, so the engine of the newest supported build in the same line,
     patch not above the hotfix's, is the right one: ``v0.113.1`` →
-    ``v0.113.0``. A new minor is a content update and maps to nothing unless
-    :data:`PLAYS_AS` names its line; neither
-    does a build older than every supported one of its line.
+    ``v0.113.0``. A new minor is a content update and maps to nothing; neither
+    does a build older than every supported one of its line. The live advisor
+    reads the running game's build with :func:`live_game_build` instead.
     Rust twin: ``GameVersion::from_str`` (``sts2-core/src/game_version.rs``).
     """
     m = _BUILD_RE.fullmatch(version.strip())
     if m is None:
         return None
     major, minor, patch = (int(g) for g in m.groups())
-    if (major, minor) in PLAYS_AS:
-        return PLAYS_AS[major, minor]
     best: tuple[int, str] | None = None
     for supported in SUPPORTED_GAME_VERSIONS:
         sm = _BUILD_RE.fullmatch(supported)
@@ -90,6 +87,36 @@ def hotfix_base(version: str) -> str | None:
         if (s_major, s_minor) == (major, minor) and s_patch <= patch:
             if best is None or s_patch > best[0]:
                 best = (s_patch, supported)
+    return None if best is None else best[1]
+
+
+def live_game_build(version: str) -> str | None:
+    """The build the advisor plays a running game on, or None.
+
+    The newest supported build that is not above ``version`` (spelled
+    ``v0.115.0`` or ``0.115.0``): the game's own build, a hotfix's base
+    build, and for a game the engine has not ported (a new Steam beta) the
+    newest build below it. The advice is approximate there wherever the
+    update changed the rules, which beats the refusal every player got each
+    time Steam shipped a beta. None for a build older than every supported
+    one, or a string that is not a build. Only the mod's requests are read
+    this way (``realgame_adapter.envelope_game_version``); everything else
+    goes through :func:`normalize_game_version`, which refuses a new minor.
+    Rust twin: ``GameVersion::for_live_game``; mod twin:
+    ``GameVersionFormat.EngineBuild``.
+    """
+    v = version.strip()
+    m = _BUILD_RE.fullmatch(v if v.startswith("v") else "v" + v)
+    if m is None:
+        return None
+    wanted = tuple(int(g) for g in m.groups())
+    best: tuple[tuple[int, ...], str] | None = None
+    for supported in SUPPORTED_GAME_VERSIONS:
+        sm = _BUILD_RE.fullmatch(supported)
+        assert sm is not None, supported
+        triple = tuple(int(g) for g in sm.groups())
+        if triple <= wanted and (best is None or triple > best[0]):
+            best = (triple, supported)
     return None if best is None else best[1]
 
 

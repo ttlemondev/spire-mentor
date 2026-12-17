@@ -34,13 +34,15 @@ def test_resolve_names_a_build_or_refuses() -> None:
     with pytest.raises(ValueError):
         build.resolve("v0.107.1")  # a supported game build, but no e2e lane plays it
     with pytest.raises(ValueError):
-        build.resolve("v0.115.0")
+        build.resolve("v0.116.0")
     assert build.resolve("v0.114.0") == build.resolve("0.114.2") == "v0.114.0"
+    assert build.resolve("v0.115.0") == build.resolve("0.115.1") == "v0.115.0"
 
 
 def test_each_later_build_warm_starts_from_the_one_before() -> None:
     assert build.previous("v0.113.0") == "v0.111.0"
     assert build.previous("v0.114.0") == "v0.113.0"
+    assert build.previous("v0.115.0") == "v0.114.0"
     with pytest.raises(ValueError):
         build.previous("v0.111.0")
     assert set(build.CARD_KIND) == set(build.BUILDS)
@@ -52,6 +54,7 @@ def test_the_fool_plays_from_v0113_on() -> None:
     # The schema's character ids already name it (CHAR_ID 6).
     assert build.characters("v0.113.0") == C.CHARACTERS
     assert build.characters("v0.114.0") == C.CHARACTERS
+    assert build.characters("v0.115.0") == C.CHARACTERS
 
 
 def test_a_later_builds_vocab_extends_vocab_tsv() -> None:
@@ -84,12 +87,21 @@ def test_the_v0114_vocab_extends_v0113s() -> None:
     assert V.Vocab(new).has("card", "RAPID_SHOT")
 
 
-def _later(code: str, build_: str = "v0.113.0") -> dict:
+def test_the_v0115_vocab_is_v0114s_rows() -> None:
+    """v0.115.0 adds no content id: `vocab_v0115.tsv` holds `vocab_v0114.tsv`'s rows, so
+    a v0.114.0 net's rows mean the same on a v0.115.0 lane."""
+    prev, path = V.tsv_path("v0.114.0"), V.tsv_path("v0.115.0")
+    assert path.name == "vocab_v0115.tsv"
+    assert V.read_tsv(path) == V.read_tsv(prev)
+
+
+def _later(code: str, build_: str = "v0.113.0", **extra: str) -> dict:
     env = {
         **os.environ,
         build.BUILD_ENV: build_,
         "STS2_GAME_VERSION": build_,
         "PYTHONPATH": str(PY_DIR),
+        **extra,
     }
     out = subprocess.run(
         [sys.executable, "-c", code], env=env, capture_output=True, text=True, check=True
@@ -138,6 +150,67 @@ def test_a_v0114_process_reads_the_later_build_everywhere() -> None:
     assert got["sizes"] and got["card"] == "card_v0114"
 
 
+def test_a_v0115_process_reads_the_later_build_everywhere() -> None:
+    got = _later(
+        "import json\n"
+        "from ppo.e2e import build, contracts as C, factory, evaluate, invariants, vocab as V\n"
+        "from ppo.e2e import ops_contract as OC, decomp, content_prior as CP\n"
+        "from ppo.combat_ctx import tokens as T\n"
+        "print(json.dumps({'b': build.GAME_VERSION, 'c': C.GAME_VERSION, 'f': factory.GAME_VERSION,"
+        " 'e': evaluate.GAME_VERSION, 'i': invariants.EXPECTED_GAME_VERSION,"
+        " 'oc': OC.LANE_ENVIRONMENT['STS2_GAME_VERSION'], 'ocb': OC.LANE_ENVIRONMENT[build.BUILD_ENV],"
+        " 'chars': list(factory.CHARACTERS), 'tsv': V.TSV_PATH.name, 'decomp': decomp.DECOMP_VERSION,"
+        " 'prior': CP.TSV.name, 'prior_ok': CP.sha256() == CP.TABLE_SHA256,"
+        " 'sizes': T.vocab().digest() == dict(C.SCTX_TABLE_SIZES), 'card': T._kinds()['card'],"
+        " 'schema': C.schema_sha256()}))",
+        "v0.115.0",
+    )
+    assert {got[k] for k in ("b", "c", "f", "e", "i", "oc", "ocb")} == {"v0.115.0"}
+    assert got["chars"][-1] == "Fool"
+    assert got["tsv"] == "vocab_v0115.tsv"
+    assert got["prior"] == "content_prior_v0115.tsv" and got["prior_ok"]
+    assert got["decomp"] == "v0.115.0"
+    # No new card: the lane reads v0.114.0's frozen universe.
+    assert got["sizes"] and got["card"] == "card_v0114"
+    # The build is part of the schema: a v0.114.0 net goes through `migrate`.
+    assert got["schema"] != C.schema_sha256()
+
+
+def test_the_default_lane_plays_standard_runs() -> None:
+    from ppo.e2e import ops_contract as OC
+
+    assert build.GAME_MODE == factory.GAME_MODE == "standard"
+    assert build.MODE_ENV not in OC.LANE_ENVIRONMENT
+    assert build.resolve_mode(None, "v0.111.0") == build.resolve_mode(" ", "v0.114.0") == "standard"
+    assert build.resolve_mode("Dread", "v0.113.0") == "dread"
+    with pytest.raises(ValueError):
+        build.resolve_mode("dread", "v0.111.0")  # Dread exists from v0.113.0
+    with pytest.raises(ValueError):
+        build.resolve_mode("blitz", "v0.114.0")
+
+
+def test_a_dread_process_builds_and_evaluates_dread_runs() -> None:
+    """`STS2_E2E_GAME_MODE=dread`: the factory builds Dread runs, refuses a standard
+    one, and the evaluator's clean env and the lane environment carry the mode (a
+    process that drops it plays standard runs without an error)."""
+    got = _later(
+        "import json, sts2_rs\n"
+        "from ppo.e2e import build, factory, evaluate, ops_contract as OC\n"
+        "rm = factory.new_run(7)\n"
+        "std = sts2_rs.RunManager(7, character='Ironclad', ascension_level=10, neow_start=True,"
+        " act1='roll', game_version=build.GAME_VERSION, mode='agent', interactive_potion_swap=True)\n"
+        "try:\n    factory.check_run(std); refused = False\n"
+        "except AssertionError:\n    refused = True\n"
+        "print(json.dumps({'mode': rm.game_mode, 'dominion': rm.current_dominion,"
+        " 'refused': refused, 'clean': evaluate._clean_env(None, []).get(build.MODE_ENV),"
+        " 'lane': OC.LANE_ENVIRONMENT.get(build.MODE_ENV)}))",
+        "v0.114.0",
+        **{build.MODE_ENV: "dread"},
+    )
+    assert got["mode"] == got["clean"] == got["lane"] == "dread"
+    assert got["dominion"] and got["refused"]
+
+
 # The v0.113.0 lane's stamps as the Fool lane trained them (before v0.114.0 had a lane):
 # adding v0.114.0 must not move one of them, or the running lane's checkpoints refuse.
 V0113_STAMPS = {
@@ -160,7 +233,7 @@ def test_a_v0113_lanes_stamps_did_not_move() -> None:
     assert got == V0113_STAMPS
 
 
-@pytest.mark.parametrize("build_", ["v0.113.0", "v0.114.0"])
+@pytest.mark.parametrize("build_", ["v0.113.0", "v0.114.0", "v0.115.0"])
 def test_a_later_builds_sctx_sizes_match_its_tables(build_: str) -> None:
     """`contracts.SCTX_TABLE_SIZES` is what `tokens.vocab()` builds on that build."""
     got = _later(
@@ -187,14 +260,14 @@ def _tag(build_: str) -> str:
     return f"v{major}{minor}"
 
 
-@pytest.mark.parametrize("build_", ["v0.111.0", "v0.113.0", "v0.114.0"])
+@pytest.mark.parametrize("build_", ["v0.111.0", "v0.113.0", "v0.114.0", "v0.115.0"])
 def test_the_rust_tokenizer_embeds_each_builds_vocab_verbatim(build_: str) -> None:
     """`sts2-e2e/data/vocab_<tag>.tsv` is the Python table byte for byte (the Rust
     tokenizer of that lane build reads it; `src/vocab.rs`)."""
     assert (RS_DATA / f"vocab_{_tag(build_)}.tsv").read_bytes() == V.tsv_path(build_).read_bytes()
 
 
-@pytest.mark.parametrize("build_", ["v0.113.0", "v0.114.0"])
+@pytest.mark.parametrize("build_", ["v0.113.0", "v0.114.0", "v0.115.0"])
 def test_the_rust_tables_of_a_later_lane_match_python(build_: str) -> None:
     """Card types and HITS: the copies `sts2-e2e/data/*_<tag>.tsv` hold."""
     got = _later(
@@ -282,6 +355,45 @@ def test_migrate_carries_a_v0113_net_to_v0114_with_twinned_cards() -> None:
         "opt": True,
         "twins": {"TWIN_SHOT": ["RAPID_SHOT"], "OPTIMISM": ["GROWTH", "PUNCH_OF_JOY"]},
         "refused": ["v0.111.0", None],
+    }
+
+
+def test_migrate_carries_a_v0114_net_to_v0115_unchanged() -> None:
+    """A v0.114.0 net migrates to v0.115.0 with every id row as it was (v0.115.0 adds
+    no id, so no twins) and v0.115.0's stamps; a v0.113.0 net does not migrate there."""
+    got = _later(
+        "import json, torch\n"
+        "from ppo.e2e import contracts as C, migrate as M, net as N, vocab as V\n"
+        "net = N.E2ENet(N.NetConfig(n_layers=1), seed=0)\n"
+        "base = M._base_vocab()\n"
+        "st = {'game_version': 'v0.114.0', 'filled': ['chars', 'fool']}\n"
+        "src = N.net_state(net, schema_sha256=M._base_schema_sha256(),"
+        " vocab_sha256=base.sha256, stamps=st)\n"
+        "out = M.migrate(src, filled=['chars', 'fool'], twins=M.DEFAULT_TWINS)\n"
+        "v = V.load(); w0, w1 = src['state_dict']['ids.weight'], out['state_dict']['ids.weight']\n"
+        "bad = []\n"
+        "s2 = N.net_state(net, schema_sha256=M._base_schema_sha256(),"
+        " vocab_sha256=base.sha256, stamps={'game_version': 'v0.113.0', 'filled': []})\n"
+        "try:\n"
+        "    M.migrate(s2, filled=[], twins={})\n"
+        "except M.MigrateError:\n"
+        "    bad.append('v0.113.0')\n"
+        "print(json.dumps({'schema': out['cfg']['schema_sha256'] == C.schema_sha256(),"
+        " 'vocab': out['cfg']['vocab_sha256'] == v.sha256 == base.sha256,"
+        " 'gv': out['cfg']['stamps']['game_version'],"
+        " 'from': out['cfg']['provenance']['from_build'],"
+        " 'same': bool(torch.equal(w0, w1)),"
+        " 'twins': out['cfg']['provenance']['twins'], 'refused': bad}))",
+        "v0.115.0",
+    )
+    assert got == {
+        "schema": True,
+        "vocab": True,
+        "gv": "v0.115.0",
+        "from": "v0.114.0",
+        "same": True,
+        "twins": {},
+        "refused": ["v0.113.0"],
     }
 
 

@@ -1019,6 +1019,10 @@ _SCROLL_BOXES = {
         "ECHO2",
         [["GRAVE_WARDEN", "PULL_AGGRO", "DEATHBRINGER"], ["DEFILE", "GRAVEBLAST", "BURY"]],
     ),
+    "v0.115.0": (
+        "ECHO2",
+        [["GRAVE_WARDEN", "PULL_AGGRO", "DEATHBRINGER"], ["DEFILE", "GRAVEBLAST", "BURY"]],
+    ),
 }
 
 
@@ -1068,7 +1072,7 @@ def test_scroll_boxes_renders_bundle_select_and_adds_whole_pack() -> None:
 
 #: Ironclad A0 seed whose greedy walk reaches an act-1 chest, per game build.
 #: On v0.113.0 the SEEDTEST walk dies first, so that build walks CHEST1.
-TREASURE_SEED = {"v0.113.0": "CHEST1", "v0.114.0": "CHEST1"}.get(
+TREASURE_SEED = {"v0.113.0": "CHEST1", "v0.114.0": "CHEST1", "v0.115.0": "CHEST1"}.get(
     sts2_client.GAME_VERSION, "SEEDTEST"
 )
 
@@ -1080,6 +1084,7 @@ _TREASURE_CHEST = {
     "v0.111.0": (47, "MANGO.title"),
     "v0.113.0": (42, "AMETHYST_AUBERGINE.title"),
     "v0.114.0": (42, "AMETHYST_AUBERGINE.title"),
+    "v0.115.0": (42, "AMETHYST_AUBERGINE.title"),
 }
 
 
@@ -1276,3 +1281,148 @@ def test_set_player_rejects_a_bad_id_without_a_partial_loadout() -> None:
     with pytest.raises(ValueError, match="unknown relic"):
         g.set_player(deck=["ANGER"], relics=["NOT_A_RELIC"])
     assert g.get_state()["player"]["deck"] == before
+
+
+def test_card_grant_adds_picks_in_the_order_sent(monkeypatch) -> None:
+    """Room Full of Cheese's Gorge: ``select_cards "6,3"`` adds option 6,
+    then option 3, as C#'s ``ResolvePendingByIndices`` does (GH #2136).
+    Each grant removes its option, so the second pick is re-indexed."""
+
+    class _Rm:
+        pending_card_grants = 2
+        pending_card_grant_min = 2
+
+        def __init__(self) -> None:
+            self.options = [f"C{i}" for i in range(8)]
+            self.deck: list[str] = []
+
+        def card_grant_options(self):
+            return list(self.options)
+
+        def take_action(self, a):
+            assert a["action"] == "grant_deck_card"
+            self.deck.append(self.options.pop(a["idx"]))
+            return "advanced"
+
+    g = RustGame()
+    rm = _Rm()
+    g.rm = rm  # type: ignore[assignment]
+    monkeypatch.setattr(g, "mark_pre_action", lambda: None)
+    monkeypatch.setattr(g, "_serialize", lambda: {"decision": "map_select"})
+    g.act("select_cards", indices="6,3")
+    assert rm.deck == ["C6", "C3"]
+    rm2 = _Rm()
+    g.rm = rm2  # type: ignore[assignment]
+    g.act("select_cards", indices="3,6")
+    assert rm2.deck == ["C3", "C6"]
+
+
+def test_deck_transform_rolls_picks_in_the_order_sent(monkeypatch) -> None:
+    """The Trial's Innocent: ``select_cards "4,0"`` transforms deck card 4,
+    then card 0, as C# loops ``TransformToRandom`` over the picks in order
+    (GH #2147). Each transform removes its original and appends the
+    replacement, so a later pick above an earlier one shifts down."""
+
+    class _Rm:
+        pending_deck_transforms = 2
+
+        def __init__(self) -> None:
+            self.deck = [f"C{i}" for i in range(6)]
+            self.rolled: list[str] = []
+
+        def take_action(self, a):
+            assert a["action"] == "transform_deck_card"
+            card = self.deck.pop(a["idx"])
+            self.rolled.append(card)
+            self.deck.append(f"X({card})")
+            return "advanced"
+
+    g = RustGame()
+    monkeypatch.setattr(g, "mark_pre_action", lambda: None)
+    monkeypatch.setattr(g, "_serialize", lambda: {"decision": "map_select"})
+    for sent, rolled in (
+        ("4,0", ["C4", "C0"]),
+        ("0,4", ["C0", "C4"]),
+        ("1,3,0", ["C1", "C3", "C0"]),
+    ):
+        rm = _Rm()
+        g.rm = rm  # type: ignore[assignment]
+        g.act("select_cards", indices=sent)
+        assert rm.rolled == rolled, sent
+
+
+def test_a_skippable_combat_choice_has_min_zero() -> None:
+    """The class potions and Discovery open ``FromChooseACardScreen(canSkip:
+    true)``: the C# view says min 0 (GH #2141)."""
+    from workbench.backends.rust_game import fill_combat_choice
+
+    for can_skip, lo in ((True, 0), (False, 1)):
+        state: dict = {}
+        pc = {"cards": [{"id": "ANGER"}], "min_select": 1, "max_select": 1, "can_skip": can_skip}
+        fill_combat_choice(state, pc)
+        assert (state["min_select"], state["max_select"], state["can_skip"]) == (lo, 1, can_skip)
+
+
+class _BossMapRM:
+    """Standing on the last row (or the first boss of A10)."""
+
+    def __init__(self, coord: list[int], second: bool) -> None:
+        self.coord = coord
+        self.second = second
+
+    def available_actions(self):
+        col = 4 if self.coord[1] == 16 else 3
+        return [{"action": "move", "col": col}]
+
+    def map_coord(self):
+        return self.coord
+
+    def full_map(self):
+        return {
+            "rows": [
+                [{"col": 3, "row": 15, "type": "RestSite", "children": [{"col": 3, "row": 16}]}]
+            ],
+            "boss": {"col": 3, "row": 16, "type": "Boss", "id": "THE_KIN_BOSS"},
+            "second_boss": {"col": 4, "row": 17, "type": "Boss"} if self.second else None,
+        }
+
+
+def test_the_boss_choice_carries_row_and_type() -> None:
+    """The boss nodes sit outside the map's rows; the choice still names
+    them, as the C# view does (GH #2142)."""
+    g = RustGame(target_convention="csharp")
+    g.rm = _BossMapRM([3, 15], second=False)
+    state: dict = {}
+    g._fill_map(state)
+    assert state["choices"] == [{"col": 3, "row": 16, "type": "Boss"}]
+    g.rm = _BossMapRM([3, 16], second=True)
+    state = {}
+    g._fill_map(state)
+    assert state["choices"] == [{"col": 4, "row": 17, "type": "Boss"}]
+
+
+def test_winged_boots_flights_carry_their_row_and_type() -> None:
+    """Winged Boots fly to next-row nodes that are not the current node's
+    children; the map view names each one's row and room type, as the C#
+    view does (GH #2148: 8 Spire Bench replays diverged on ``None``)."""
+    g = _new()
+    _drive_to_combat(g)
+    assert g.rm.debug_win_combat() == "advanced"
+    assert g.rm.force_add_relic("WINGED_BOOTS")
+    state = g.get_state()
+    for _ in range(20):
+        if state["decision"] == "map_select":
+            break
+        opts = normalize_options(state)
+        skip = [o for o in opts if "skip" in o["action"] or "proceed" in o["action"]]
+        o = (skip or opts)[0]
+        state = g.act(o["action"], **o["args"])
+    assert state["decision"] == "map_select"
+    choices = state["choices"]
+    assert len({c["row"] for c in choices}) == 1, choices
+    assert all(c["row"] is not None and c["type"] for c in choices), choices
+    current = g.rm.map_coord()
+    assert current is not None
+    # More choices than the node's children: the boots' flights are listed.
+    children = sum(1 for c in choices if abs(c["col"] - current[0]) <= 1)
+    assert len(choices) > children, choices

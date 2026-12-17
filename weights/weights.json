@@ -26,6 +26,29 @@
       ]
     },
     {
+      "id": "fool-v0115",
+      "title": "Instinct, The Fool on v0.115.0, fine-tuned from fool-v0114 for 330M decisions",
+      "game_version": "v0.115.0",
+      "files": [
+        {
+          "name": "fool_e2e_v0115_d330_ema0999.e2ew",
+          "role": "run",
+          "dest": "sts2-pycli/data/e2e",
+          "sha256": "cceb659d5ca743c407262d20af21650be49799c15169dbb34292d896afdf640e",
+          "bytes": 21205008,
+          "tag": "weights-2026-12-13"
+        },
+        {
+          "name": "fool_e2e_v0115_d330_ema0999.pt",
+          "role": "train",
+          "dest": "weights",
+          "sha256": "5bb6ed77cf81949730d4f5a5d56c1b72f724e42cc02f608e60ad0defa7a614ea",
+          "bytes": 24441845,
+          "tag": "weights-2026-12-13"
+        }
+      ]
+    },
+    {
       "id": "fool-v0114",
       "title": "Instinct, The Fool on v0.114.0 (the rework), 1.65B decisions",
       "game_version": "v0.114.0",

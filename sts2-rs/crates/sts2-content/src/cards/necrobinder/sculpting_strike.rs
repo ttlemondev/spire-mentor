@@ -56,41 +56,48 @@ pub(crate) fn play_sculpting_strike(
             })
         })
         .collect();
-    // v0.115.0 Models.Cards/SculptingStrike.cs: upgrade selects two.
-    let count =
+    // v0.115.0 (SculptingStrike.cs:20-47): the count is a `CardsVar(1)` that
+    // the upgrade raises to 2, and every picked card turns Ethereal.
+    //
+    // [decompiled C# omitted — see the cited path]
+    let count: usize =
         if state.game_version >= sts2_core::GameVersion::V0_115_0 && current_card_upgraded(state) {
             2
         } else {
             1
         };
-    if candidates.len() <= usize::from(count) {
-        for uid in candidates {
-            let idx = uid.0.get() as usize - 1;
-            if let Some(card) = state.cards.get_mut(idx) {
-                card_effects::apply_ethereal_keyword(card);
+    match candidates.as_slice() {
+        [] => {}
+        few if few.len() <= count => {
+            for &uid in few {
+                let idx = uid.0.get() as usize - 1;
+                if let Some(card) = state.cards.get_mut(idx) {
+                    card_effects::apply_ethereal_keyword(card);
+                }
             }
         }
-    } else {
-        let options: Vec<sts2_core::ChoiceOption> = candidates
-            .iter()
-            .filter_map(|&uid| {
-                let idx = uid.0.get() as usize - 1;
-                let card = state.cards.get(idx)?;
-                Some(sts2_core::ChoiceOption {
-                    card_id: card.card_id,
-                    upgraded: card.upgraded,
-                    card_uid: Some(uid),
-                    source_pile: Some(sts2_core::cards::PileKind::Hand),
+        _ => {
+            let options: Vec<sts2_core::ChoiceOption> = candidates
+                .iter()
+                .filter_map(|&uid| {
+                    let idx = uid.0.get() as usize - 1;
+                    let card = state.cards.get(idx)?;
+                    Some(sts2_core::ChoiceOption {
+                        card_id: card.card_id,
+                        upgraded: card.upgraded,
+                        card_uid: Some(uid),
+                        source_pile: Some(sts2_core::cards::PileKind::Hand),
+                    })
                 })
-            })
-            .collect();
-        state.request_card_choice(
-            sts2_core::ChoiceKind::ApplyEtherealInHand,
-            options,
-            count,
-            count,
-            false,
-        );
+                .collect();
+            state.request_card_choice(
+                sts2_core::ChoiceKind::ApplyEtherealInHand,
+                options,
+                count as u8,
+                count as u8,
+                false,
+            );
+        }
     }
     EffectResult::Resolved
 }

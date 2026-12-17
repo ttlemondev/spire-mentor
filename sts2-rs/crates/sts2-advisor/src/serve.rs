@@ -104,7 +104,7 @@ const BUILD_GATED_CHARACTERS: [(&str, &str, GameVersion); 1] =
 #[must_use]
 pub fn unsupported_character(msg: &Value) -> Option<(String, String)> {
     let build = match get(msg, "game_version") {
-        Value::String(s) if !s.trim().is_empty() => s.parse::<GameVersion>().ok()?,
+        Value::String(s) if !s.trim().is_empty() => GameVersion::for_live_game(s).ok()?,
         Value::Null | Value::String(_) => GameVersion::V0_107_1,
         _ => return None,
     };

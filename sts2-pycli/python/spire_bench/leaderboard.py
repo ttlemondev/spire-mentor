@@ -12,6 +12,8 @@ that fail are listed with the reason instead of a score.
 
 Writes ``leaderboard.json``, ``index.html``, the commitment and reveal, and a
 copy of every transcript, so a reader can check a receipt or replay a row.
+``spire_bench.site`` builds the season's public pages from ``leaderboard.json``
+(entries, fidelity cards, each entry's episodes) and replaces ``index.html``.
 """
 
 from __future__ import annotations
@@ -25,15 +27,22 @@ from collections import defaultdict
 from pathlib import Path
 from typing import Any
 
+from spire_bench.protocol import STANDARD
 from spire_bench.scoring import score
 from spire_bench.verify import season_args, verify_all
 
 
 def judge(
-    results: list[dict[str, Any]], started: dict[str, int]
+    results: list[dict[str, Any]], started: dict[str, int], episodes: int | None = None
 ) -> tuple[list[dict[str, Any]], dict[str, list[str]]]:
     """``(score rows, {agent: reasons it is not scored})`` from verify results
-    and the reveal's episode count per agent."""
+    and the reveal's episode count per agent.
+
+    ``episodes`` is the count the season commits to, if it fixes one, for
+    each entry: an agent's runs of one character at one ascension and game
+    mode. An entry with fewer is not scored, so stopping while ahead gains
+    nothing. The agent's other entries are.
+    """
     by_agent: dict[str, list[dict[str, Any]]] = defaultdict(list)
     unowned = []
     for r in results:
@@ -59,10 +68,27 @@ def judge(
         if why:
             flagged[agent] = why
             continue
-        records += [{**r, "agent_id": agent} for r in rs]
+        # Every episode the agent started is in ``rs`` (checked above), so
+        # the entries' counts are the started counts.
+        entries: dict[tuple[str, int, str], list[dict[str, Any]]] = defaultdict(list)
+        for r in rs:
+            entries[r["character"], int(r["ascension"]), r.get("game_mode") or STANDARD].append(r)
+        for (character, ascension, mode), runs in sorted(entries.items()):
+            if episodes is not None and len(runs) != episodes:
+                name = f"{agent}: {character} A{ascension}" + (
+                    "" if mode == STANDARD else f" {mode}"
+                )
+                flagged[name] = [f"started {len(runs)} of the season's {episodes} episodes"]
+                continue
+            records += [{**r, "agent_id": agent} for r in runs]
     if unowned:
         flagged["(unreadable)"] = [f"{r.get('path')}: {r.get('why')}" for r in unowned]
     return score(records), flagged
+
+
+def _mode(row: dict[str, Any]) -> str:
+    mode = row.get("game_mode") or STANDARD
+    return "" if mode == STANDARD else f" {html.escape(mode.title())}"
 
 
 def _pct(x: float | None) -> str:
@@ -73,7 +99,7 @@ def render(board: dict[str, Any]) -> str:
     e = html.escape
     rows = "".join(
         "<tr>"
-        f"<td>{e(r['agent_id'])}</td><td>{e(r['character'])}</td><td>A{r['ascension']}</td>"
+        f"<td>{e(r['agent_id'])}</td><td>{e(r['character'])}</td><td>A{r['ascension']}{_mode(r)}</td>"
         f"<td class=n>{r['won']}/{r['finished']}</td><td class=n><b>{_pct(r['win_rate'])}</b></td>"
         f"<td class=n>{_pct(r['wilson_95'][0])} – {_pct(r['wilson_95'][1])}</td>"
         f"<td class=n>{r['void']}</td></tr>"
@@ -128,7 +154,11 @@ def build(reveal_path: Path, out: Path, transcripts: list[Path]) -> dict[str, An
     reveal = json.loads(reveal_path.read_text(encoding="utf-8"))
     if not isinstance(reveal.get("episodes"), dict):
         raise SystemExit("the reveal does not say how many episodes each agent started")
-    rows, flagged = judge(results, {a: int(n) for a, n in reveal["episodes"].items()})
+    rows, flagged = judge(
+        results,
+        {a: int(n) for a, n in reveal["episodes"].items()},
+        reveal["commitment"].get("episodes"),
+    )
     board = {
         "season_id": kw["season_id"],
         "commitment": reveal["commitment"],

@@ -31,7 +31,7 @@ use serde_json::{json, Value};
 
 use sts2_e2e::contracts as ct;
 use sts2_e2e::env::{ApplyKind, Driver, Next};
-use sts2_e2e::net::E2eNet;
+use sts2_e2e::net::{E2eNet, PolicyRow, ValueRow};
 use sts2_e2e::tokens::{self, TokCache};
 
 use crate::run_manager::PyRunManager;
@@ -66,16 +66,20 @@ impl std::fmt::Debug for PyE2eStudent {
 
 #[pymethods]
 impl PyE2eStudent {
-    /// Load the `.e2ew` weights at `path`.
+    /// Load the `.e2ew` weights at `path`; with `value`, also attach the
+    /// value half from that value-only `.e2ew` (`ppo.e2e.export_wb weights
+    /// --value only`, exported from the same checkpoint).
     ///
     /// Raises:
-    ///     ValueError: a malformed file, or one stamped for another game
-    ///         build than the student plays.
-    ///     OSError: the file cannot be read.
+    ///     ValueError: a malformed file, one stamped for another game
+    ///         build than the student plays, or a `value` file that is not
+    ///         the value half of `path`'s net.
+    ///     OSError: a file cannot be read.
     #[new]
-    fn new(path: &str) -> PyResult<Self> {
+    #[pyo3(signature = (path, value = None))]
+    fn new(path: &str, value: Option<&str>) -> PyResult<Self> {
         let bytes = std::fs::read(path)?;
-        let net = E2eNet::from_bytes(&bytes).map_err(PyValueError::new_err)?;
+        let mut net = E2eNet::from_bytes(&bytes).map_err(PyValueError::new_err)?;
         if let Some(v) = net.header().game_version.as_deref() {
             if v != game_version() {
                 return Err(PyValueError::new_err(format!(
@@ -83,6 +87,10 @@ impl PyE2eStudent {
                     game_version()
                 )));
             }
+        }
+        if let Some(value) = value {
+            net.attach_value(&std::fs::read(value)?)
+                .map_err(PyValueError::new_err)?;
         }
         Ok(Self { net: Arc::new(net) })
     }
@@ -99,6 +107,13 @@ impl PyE2eStudent {
     #[getter]
     fn has_probe(&self) -> bool {
         self.net.has_probe()
+    }
+
+    /// Whether the weights carry the value half (the critic's `v_combat`
+    /// and `v_run`): without it `row_values` raises.
+    #[getter]
+    fn has_value(&self) -> bool {
+        self.net.has_value()
     }
 
     /// The weights file's provenance stamps (`source`, `variant`, hashes).
@@ -190,6 +205,46 @@ impl PyE2eStudent {
         let r = tokens::encode_for(&self.net, d, &rm.inner, &mut driver.cache)
             .map_err(PyRuntimeError::new_err)?;
         tokrow_dict(py, &r)
+    }
+
+    /// The policy logits of `row`, one per merged class: `row` is a
+    /// `{field: bytes}` dict as [`encode`](Self::encode) returns (a
+    /// `ppo.e2e` row batch of one row, each array's `tobytes()`, plus
+    /// `is_combat`). For parity checks against `E2ENet.policy`.
+    ///
+    /// Raises:
+    ///     ValueError: `row` lacks a field or one has an odd byte count.
+    ///     RuntimeError: the forward refused the row.
+    fn row_logits(&self, row: &Bound<'_, PyDict>) -> PyResult<Vec<f32>> {
+        let row = value_row(row)?;
+        self.net
+            .try_logits(&row.policy)
+            .map_err(PyRuntimeError::new_err)
+    }
+
+    /// The critic's read of `row` (a dict as [`row_logits`](Self::row_logits)
+    /// takes, with the PRIV fields `pcat`, `pcont`, `psec`, `ppool_tok`,
+    /// `ppool_vid`, `ppool_w`; absent ones mean no PRIV tokens): `{v_combat,
+    /// v_run, logits}`, as `E2ENet.forward`'s, from one trunk pass.
+    ///
+    /// Raises:
+    ///     ValueError: `row` lacks a field or one has an odd byte count.
+    ///     RuntimeError: the weights carry no value half, or the forward
+    ///         refused the row.
+    fn row_values<'py>(
+        &self,
+        py: Python<'py>,
+        row: &Bound<'py, PyDict>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let row = value_row(row)?;
+        let (logits, v) = self
+            .net
+            .logits_values(&row)
+            .map_err(PyRuntimeError::new_err)?;
+        value_to_py(
+            py,
+            &json!({"v_combat": v.v_combat, "v_run": v.v_run, "logits": logits}),
+        )
     }
 }
 
@@ -515,4 +570,55 @@ pub(crate) fn tokrow_dict<'py>(
     out.set_item("dtype", r.dtype)?;
     out.set_item("is_combat", r.is_combat)?;
     Ok(out)
+}
+
+/// [`tokrow_dict`]'s inverse for the fields the net reads: the policy row and
+/// the PRIV fields (an absent PRIV field is empty).
+fn value_row(row: &Bound<'_, PyDict>) -> PyResult<ValueRow> {
+    let bytes = |key: &str, required: bool| -> PyResult<Vec<u8>> {
+        match row.get_item(key)? {
+            Some(v) => Ok(v
+                .downcast::<PyBytes>()
+                .map_err(|_| PyValueError::new_err(format!("row: {key} is not bytes")))?
+                .as_bytes()
+                .to_vec()),
+            None if required => Err(PyValueError::new_err(format!("row: no field {key:?}"))),
+            None => Ok(Vec::new()),
+        }
+    };
+    fn le16<T>(key: &str, b: &[u8], f: impl Fn([u8; 2]) -> T) -> PyResult<Vec<T>> {
+        let (pairs, rest) = b.as_chunks::<2>();
+        if !rest.is_empty() {
+            return Err(PyValueError::new_err(format!(
+                "row: {key} has an odd byte count"
+            )));
+        }
+        Ok(pairs.iter().map(|c| f(*c)).collect())
+    }
+    let u16s = |key: &str, required: bool| le16(key, &bytes(key, required)?, u16::from_le_bytes);
+    let i16s = |key: &str, required: bool| le16(key, &bytes(key, required)?, i16::from_le_bytes);
+    let is_combat = row
+        .get_item("is_combat")?
+        .ok_or_else(|| PyValueError::new_err("row: no field \"is_combat\""))?
+        .extract::<bool>()?;
+    Ok(ValueRow {
+        policy: PolicyRow {
+            cat: i16s("cat", true)?,
+            cont: u16s("cont", true)?,
+            sec: bytes("sec", true)?,
+            tok_flags: bytes("tok_flags", true)?,
+            cls_tok: u16s("cls_tok", true)?,
+            cls_kind: bytes("cls_kind", true)?,
+            pool_tok: u16s("pool_tok", true)?,
+            pool_vid: u16s("pool_vid", true)?,
+            pool_w: u16s("pool_w", true)?,
+            is_combat,
+        },
+        pcat: i16s("pcat", false)?,
+        pcont: u16s("pcont", false)?,
+        psec: bytes("psec", false)?,
+        ppool_tok: u16s("ppool_tok", false)?,
+        ppool_vid: u16s("ppool_vid", false)?,
+        ppool_w: u16s("ppool_w", false)?,
+    })
 }

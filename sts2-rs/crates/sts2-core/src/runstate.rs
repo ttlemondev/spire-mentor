@@ -612,6 +612,22 @@ impl PendingCardSelect {
 /// the master deck. Queued on [`RunState::pending_card_grants`]; the run loop
 /// surfaces it as a `card_select` (min `min_pick`, max `pick`) that preempts
 /// the phase, mirroring the `pending_deck_transforms` / `_enchants` deck-op
+/// A Crystal Sphere divination the player is playing cell by cell
+/// ([`RunState::crystal_sphere_screen`], GH #2135). The grid is not stored:
+/// it is rebuilt from the event `Rng` as it stood before the minigame was
+/// built, then the clicks so far are replayed
+/// (`sts2_content::events::crystal_sphere`). Building and clicking draw
+/// nothing else, so the rebuild is exact.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PendingCrystalSphere {
+    /// The event `Rng` right before `new CrystalSphereMinigame(...)`.
+    pub rng: crate::dotnet_rng::Rng,
+    /// `DivinationCount` at the start (3 or 6).
+    pub divinations: u32,
+    /// The clicks so far: cell `(x, y)` and whether the Big tool was used.
+    pub clicks: Vec<(u8, u8, bool)>,
+}
+
 /// selects. Used by `RoomFullOfCheese.Gorge` (exactly 2 of 8 Common cards) and
 /// `SeaGlass` (any 0..=15 of 15). Bead `sts2-rs-gorge-select`.
 #[derive(Clone, Debug, PartialEq)]
@@ -2113,6 +2129,24 @@ pub struct RunState {
     /// click, so it plays the sweep, and the parity suite pins that.
     pub crystal_sphere_digger: bool,
 
+    /// When `true`, the Crystal Sphere is the player's to play, a cell at a
+    /// time, as the game's screen and the Spire Bench referee offer it
+    /// ([`crate::run_manager::RunAction::CrystalSphereClick`], GH #2135).
+    /// Overrides [`Self::crystal_sphere_digger`]. A per-host flag outside
+    /// [`Self::set_agent_decisions`]: no trained policy has rows for the
+    /// clicks. Default `false`.
+    pub crystal_sphere_screen: bool,
+
+    /// The divination being played on a [`Self::crystal_sphere_screen`] run.
+    /// While set, the clicks are the only actions.
+    pub pending_crystal_sphere: Option<PendingCrystalSphere>,
+
+    /// Rewards an event hands the reward screen already populated and in
+    /// order (the Crystal Sphere's gold, potions and relic, GH #2135), on a
+    /// [`Self::reward_screen`] run. Card rewards still go through
+    /// [`Self::pending_rewards`].
+    pub pending_reward_set: Vec<ScreenReward>,
+
     /// When `true`, an event option whose only effect is to end the run is
     /// not offered (GH #1605). The one such option is Trial's Double Down
     /// (`Trial.cs:121`): it opens the abandon-run confirm and is flagged
@@ -2144,6 +2178,34 @@ pub struct RunState {
     /// (`sts2_content::events::dispatch::agent_withheld_event_options`), so
     /// the AI sees what it sees in training. Default `false`.
     pub offer_lethal_event_options: bool,
+
+    /// When `true`, an agent-mode run still offers Trial's Double Down, as
+    /// the Spire Bench referee (the C# headless host) does: the host no-ops
+    /// the abandon-run popup and finishes the event, and so does the engine
+    /// (`trial_double_down`). Policies still drop it
+    /// (`agent_withheld_event_options`). Only a Rust referee sets it (GH
+    /// #2138). Default `false`.
+    pub offer_abandon_run_options: bool,
+
+    /// When `true`, a card reward taken off the reward screen and then
+    /// skipped stays on the screen, unclaimed, as in the game
+    /// (`CardReward.OnSelect` returns `false` on a skip; GH #2139). Off for
+    /// the hosts whose policies take the screen's rewards in order (the run
+    /// PPO policy would re-open the skipped reward forever). Only a Rust
+    /// referee sets it. Default `false`.
+    pub card_reward_skip_returns: bool,
+
+    /// When `true`, Smith with one upgradable card opens its one-card
+    /// screen, as the game does (`RequireManualConfirmation`; GH #2148).
+    /// Off, the card is upgraded at once, as the headless host auto-picks a
+    /// single option. Only a Rust referee sets it. Default `false`.
+    pub smith_single_card_screen: bool,
+
+    /// When `true`, killing the final boss plays The Architect's dialogue
+    /// (one choice per line, then Proceed) before the run is won, as the
+    /// game does (`TheArchitect.WinRun`; GH #2140). Only a Rust referee
+    /// sets it. Default `false`: the run ends at the kill.
+    pub architect_epilogue: bool,
 
     /// When `true`, the run loop offers the potion belt the way the game's
     /// potion popup does (GH #1606, `NPotionPopup.cs`): out of combat, Use
@@ -2762,9 +2824,16 @@ impl Default for RunState {
             crystal_sphere_digger: false,
             withhold_abandon_run_options: false,
             offer_lethal_event_options: false,
+            offer_abandon_run_options: false,
+            card_reward_skip_returns: false,
+            smith_single_card_screen: false,
+            architect_epilogue: false,
             ooc_potion_actions: false,
             card_reward_reroll: false,
             crystal_sphere_reward_rng: None,
+            crystal_sphere_screen: false,
+            pending_crystal_sphere: None,
+            pending_reward_set: Vec::new(),
             deck_select_screens: false,
             deck_select_picked: Vec::new(),
             cook_select_open: false,
@@ -3435,6 +3504,17 @@ impl RunState {
     /// an event, even if the engine briefly re-enters the same room
     /// type).
     pub fn enter_room(&mut self, room: Room) {
+        self.enter_room_then_hook(room, None);
+    }
+
+    /// [`Self::enter_room`], running `before_hook` once the room is entered
+    /// and before `AfterRoomEntered` fires. The map move binds an event
+    /// room's event there: C# pulls the event (`CreateRoom` →
+    /// `PullNextEvent`, `IsAllowed` included) and builds its first page
+    /// (`EventRoom.EnterInternal` → `BeginEvent`) before the hook, so a
+    /// Maw Bank's 12 gold neither unlocks an option nor admits an event
+    /// (GH #2148).
+    pub fn enter_room_then_hook(&mut self, room: Room, before_hook: Option<fn(&mut Self)>) {
         let room_type = room.room_type;
         // Bead `sts2-rs-2mjei`: when the room carries a map-coord +
         // node-type (i.e. was constructed via `Room::at`), auto-bump
@@ -3456,6 +3536,9 @@ impl RunState {
         self.crystal_sphere_reward_rng = None;
         self.current_room = Some(room);
         self.in_ancient_room = false;
+        if let Some(f) = before_hook {
+            f(self);
+        }
         let _ = crate::run_effects::dispatch_after_room_entered(self, room_type);
     }
 
@@ -4487,7 +4570,7 @@ impl RunState {
                 // not choosing Smith does, and the headless host auto-picks a
                 // single option (`HeadlessCardSelector.GetSelectedCards`), so
                 // every mode keeps the auto-pick.
-                if upgradable.len() == 1 {
+                if upgradable.len() == 1 && !self.smith_single_card_screen {
                     // Auto-resolve single-card case. Mirrors Python
                     // `_can_auto_resolve_deck_choice` when
                     // `len(cards) <= min_count == 1`.
@@ -8130,6 +8213,29 @@ mod tests {
         );
         assert!(rs.master_deck[0].upgraded);
         assert!(rs.pending_choice.is_none());
+    }
+
+    /// GH #2148: with `smith_single_card_screen` (a Rust referee), one
+    /// upgradable card still opens the Smith screen, as in the game.
+    #[test]
+    fn do_rest_site_action_smith_single_card_screen_opens_the_choice() {
+        use crate::cards::Card;
+        let mut rs = RunState {
+            smith_single_card_screen: true,
+            ..RunState::default()
+        };
+        rs.master_deck.push(Card {
+            card_id: CardId::Bash,
+            upgraded: false,
+            ..Card::pod_defaults()
+        });
+        let outcome = rs.do_rest_site_action(RestSiteOption::Smith { enabled: true });
+        assert!(matches!(
+            outcome,
+            RestSiteActionOutcome::SmithAwaitingChoice
+        ));
+        assert!(!rs.master_deck[0].upgraded);
+        assert!(rs.pending_choice.is_some());
     }
 
     /// Bead `sts2-rs-qwp1g`: Smith with multiple upgradable cards

@@ -8,6 +8,7 @@ plus the data it reads beside itself::
                                    one binary per platform, sharing the data
         data/ppo/champions.toml + every declared champion's .onnx
         data/e2e/<Instinct weights>.e2ew   (the all-character net and the Fool's)
+        data/e2e/<Instinct weights>.value.e2ew   (a net's value half, when shipped)
         localization_eng/*.json.gz
         localization_zhs/*.json.gz      (the game's Chinese tables, for a game in Chinese)
 
@@ -51,8 +52,8 @@ _INSTINCT_RS = PYCLI.parent / "sts2-rs" / "crates" / "sts2-advisor" / "src" / "i
 def instinct_relpath(const: str = "WEIGHTS_RELPATH") -> Path:
     """``sts2_advisor::instinct_advisor::<const>``, read from its source
     (``WEIGHTS_RELPATH``: the all-character net; ``FOOL_WEIGHTS_RELPATH``
-    and ``FOOL_V0114_WEIGHTS_RELPATH``: the Fool's v0.113.0 and v0.114.0
-    nets, GH #1535)."""
+    ``FOOL_V0114_WEIGHTS_RELPATH`` and ``FOOL_V0115_WEIGHTS_RELPATH``: the
+    Fool's v0.113.0, v0.114.0 and v0.115.0 nets, GH #1535)."""
     m = re.search(
         rf'pub const {const}: &str = "([^"]+)";', _INSTINCT_RS.read_text(encoding="utf-8")
     )
@@ -110,13 +111,24 @@ def stage(binary: Path, out: Path, plat: str | None = None) -> list[str]:
         shutil.copy2(src, out / "data" / "ppo")
         notes.append(f"champion: {character} -> {os.path.basename(src)}")
 
-    for const in ("WEIGHTS_RELPATH", "FOOL_WEIGHTS_RELPATH", "FOOL_V0114_WEIGHTS_RELPATH"):
+    for const in (
+        "WEIGHTS_RELPATH",
+        "FOOL_WEIGHTS_RELPATH",
+        "FOOL_V0114_WEIGHTS_RELPATH",
+        "FOOL_V0115_WEIGHTS_RELPATH",
+    ):
         relpath = instinct_relpath(const)
         instinct = PYCLI / relpath
         if instinct.is_file():
             (out / relpath.parent).mkdir(parents=True, exist_ok=True)
             shutil.copy2(instinct, out / relpath)
             notes.append(f"Instinct: {instinct.name}")
+            # The net's value half, when one is shipped: the play-time combat
+            # search prices fights with it (--instinct-search, GH #2150).
+            value = instinct.with_suffix(".value.e2ew")
+            if value.is_file():
+                shutil.copy2(value, out / relpath.parent)
+                notes.append(f"Instinct: {value.name}")
         elif os.environ.get("SIMADVISOR_NO_INSTINCT") == "1":
             notes.append(f"no Instinct weights {relpath.name} (SIMADVISOR_NO_INSTINCT=1)")
         else:

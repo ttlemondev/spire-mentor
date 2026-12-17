@@ -51,6 +51,7 @@ SCROLL_BOXES_SEED = {
     "v0.111.0": "ECHO1",
     "v0.113.0": "ECHO2",
     "v0.114.0": "ECHO2",
+    "v0.115.0": "ECHO2",
 }
 
 

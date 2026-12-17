@@ -1352,7 +1352,13 @@ mod tests {
     /// The decomp dir for `version` (`None` when the `sts2-wiki` sibling is
     /// not checked out, e.g. the public snapshot).
     fn decomp_monsters_dir(version: sts2_core::GameVersion) -> Option<std::path::PathBuf> {
-        let tag = version.as_str();
+        let tag = match version {
+            sts2_core::GameVersion::V0_107_1 => "v0.107.1",
+            sts2_core::GameVersion::V0_111_0 => "v0.111.0",
+            sts2_core::GameVersion::V0_113_0 => "v0.113.0",
+            sts2_core::GameVersion::V0_114_0 => "v0.114.0",
+            sts2_core::GameVersion::V0_115_0 => "v0.115.0",
+        };
         let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(format!(
             "../../../sts2-wiki/decompiled/{tag}/MegaCrit.Sts2.Core.Models.Monsters"
         ));

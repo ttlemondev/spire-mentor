@@ -1579,7 +1579,56 @@ pub enum Effect {
 /// Effects are applied in iteration order (matching listener iteration
 /// order), preserving determinism for byte-equality with Python.
 pub fn apply_effects(state: &mut CombatState, effects: &[Effect]) {
+    let removals = effects
+        .iter()
+        .filter(|e| {
+            matches!(
+                e,
+                Effect::RemovePower {
+                    listener: ListenerRef::Power(_)
+                }
+            )
+        })
+        .count();
+    if effects.len() < 2 || removals == 0 {
+        for effect in effects {
+            apply_effect(state, *effect);
+        }
+        return;
+    }
+    // A `RemovePower` in a batch names the power that held that uid when the
+    // batch was collected. Power uids are `max+1`-allocated, so an earlier
+    // effect of the batch can free that uid and a later one hand it to a new
+    // power: a Plow break strips Dark Shackles mid-batch and its refund mints
+    // the new Strength with Dark Shackles' old uid, which the batched
+    // self-removal would then delete (parity Defect v0.114.0 3343). C#
+    // removes the power object, a no-op once it is gone, so skip a removal
+    // whose uid no longer holds the kind it named.
+    let mut named: SmallVec<[Option<PowerKind>; 4]> = SmallVec::with_capacity(removals);
     for effect in effects {
+        if let Effect::RemovePower {
+            listener: ListenerRef::Power(uid),
+        } = effect
+        {
+            named.push(state.powers.get_by_id(uid.0).map(|p| p.kind));
+        }
+    }
+    let mut next = 0;
+    for effect in effects {
+        if let Effect::RemovePower {
+            listener: ListenerRef::Power(uid),
+        } = effect
+        {
+            let kind = named[next];
+            next += 1;
+            let still_there = state
+                .powers
+                .get_by_id(uid.0)
+                .is_some_and(|p| Some(p.kind) == kind);
+            if !still_there {
+                continue;
+            }
+        }
         apply_effect(state, *effect);
     }
 }
@@ -2859,6 +2908,23 @@ fn creature_ref_current_hp(state: &CombatState, target: CreatureRef) -> i32 {
     }
 }
 
+/// C# `CreatureCmd.Kill(player)` (CreatureCmd.cs:515-538): `LoseHpInternal`
+/// of the whole current HP, past block and every damage or HP-loss modifier,
+/// then the unforced `ShouldDie` ladder (FairyInABottle, then the
+/// `ShouldDieLate` relics) and, if nothing saves the player, the death
+/// teardown. No `DamageReceivedEntry`: a kill is not a `Damage`.
+fn kill_player_direct(state: &mut CombatState) {
+    state.player.current_hp = 0;
+    state.sync_creature_block_and_hp_from_player();
+    let mut prevented = crate::combat_loop::try_fairy_in_a_bottle_prevent_death(state);
+    if !prevented || state.player.current_hp <= 0 {
+        prevented = crate::relic_effects::dispatch_should_die_late(state) || prevented;
+    }
+    if !prevented || state.player.current_hp <= 0 {
+        let _ = crate::coop::seated_player_died(state);
+    }
+}
+
 /// Kill `target` via the Doom death path and fire `after_died_to_doom`.
 ///
 /// Mirrors C# `DoomPower.DoomKill` (DoomPower.cs:28): `CreatureCmd.Kill`
@@ -2898,11 +2964,19 @@ pub fn doom_kill(state: &mut CombatState, target: CreatureRef) {
     // shared `just_died` death teardown. Player/ally victims keep the reflective
     // tick: the relevant caps are monster-hosted at this pin, and the player path
     // owns its own death teardown (`clear_player_powers_on_death` / `is_over`).
+    let mut enemy_killed = false;
     match target {
         CreatureRef::Enemy(uid) => {
-            let _ = crate::damage::apply_damage_direct_kill(state, target, uid, current_hp, props);
+            enemy_killed =
+                crate::damage::apply_damage_direct_kill(state, target, uid, current_hp, props)
+                    .was_target_killed;
         }
-        CreatureRef::Player | CreatureRef::Ally(_) => {
+        // C# `Kill` zeroes the player's HP outright too: Tungsten Rod's −1
+        // (and every other HP-loss reducer) left a doomed player alive at
+        // 1 HP (GH #2148, three Spire Bench deaths). The death-prevention
+        // ladder still runs (`ShouldDie`, unforced).
+        CreatureRef::Player => kill_player_direct(state),
+        CreatureRef::Ally(_) => {
             apply_dealhploss(state, target, target, current_hp, props);
         }
         // Nothing to kill.
@@ -2912,8 +2986,11 @@ pub fn doom_kill(state: &mut CombatState, target: CreatureRef) {
     // Mirrors C#'s post-kill `Hook.AfterDiedToDoom`. A non-arena victim (legacy
     // ally surface) has no uid and broadcasts nothing — matching the prior
     // bare-tick fallback. The lone consumer (BookRepairKnife) heals per
-    // non-player victim, so a player victim is a no-op.
-    if creature_ref_current_hp(state, target) <= 0 {
+    // non-player victim, so a player victim is a no-op. C# fires it after
+    // every kill, so an enemy whose death handler revives it at once (the
+    // Waterfall Giant's 999999999-HP eruption) still counts (GH #2148);
+    // the knife's own `ShouldOwnerDeathTriggerFatal` filter decides.
+    if enemy_killed || creature_ref_current_hp(state, target) <= 0 {
         if let Some(victim) = target.to_creature_uid(state) {
             let ctx = crate::relic_effects::DiedToDoomCtx { victim };
             // Non-blocking, with no `WhenAll` (Hook.cs:628-642 v0.107.1).
@@ -7014,14 +7091,15 @@ pub fn after_turn_end(
     match power.kind {
         // v0.113.0 Fool one-turn powers: removed when the owner's side turn
         // ends (`participants.Contains(Owner)`).
-        // v0.115.0 Models.Powers/{KiVerse,ShowOff,DislikeYou}Power.cs:
-        // these effects wait for a qualifying play across turn boundaries.
-        PowerKind::KiVerse | PowerKind::ShowOff | PowerKind::DislikeYou
-            if state.game_version >= crate::GameVersion::V0_115_0 =>
-        {
-            None
-        }
         PowerKind::Quietus | PowerKind::Encore | PowerKind::KiVerse | PowerKind::ShowOff => {
+            // v0.115.0 KiVersePower.cs has no `AfterSideTurnEnd`: it stays
+            // until its replays are spent. ShowOffPower.cs leaves with its
+            // shot instead (`fool::show_off_*`).
+            if state.game_version >= crate::GameVersion::V0_115_0
+                && matches!(power.kind, PowerKind::KiVerse | PowerKind::ShowOff)
+            {
+                return None;
+            }
             let owner = owner_of_listener(state, listener)?;
             if !is_turn_end_participant(state, owner, ctx) {
                 return None;
@@ -7126,8 +7204,12 @@ pub fn after_turn_end(
         }
         // `DislikeYouPower.AfterSideTurnEnd`: removed when the PLAYER side's
         // turn ends, whoever holds it.
+        //
+        // v0.115.0 DislikeYouPower.cs has no `AfterSideTurnEnd`: it leaves
+        // after the first arrow attack on its owner
+        // (`fool::latch_dislike_you`).
         PowerKind::DislikeYou => {
-            if ctx.side != Side::Player {
+            if ctx.side != Side::Player || state.game_version >= crate::GameVersion::V0_115_0 {
                 return None;
             }
             let mut effects = SmallVec::new();
@@ -8541,9 +8623,6 @@ pub fn after_turn_end(
             Some(effects)
         }
         PowerKind::Tainted => {
-            if state.game_version >= crate::GameVersion::V0_115_0 {
-                return None;
-            }
             // C# `TaintedPower.AfterSideTurnEnd` (v0.107.1,
             // `TaintedPower.cs:32-39`): `if (side == CombatSide.Enemy) {
             // Flash(); await PowerCmd.Remove(this); }`. Tainted sits on the
@@ -8553,7 +8632,10 @@ pub fn after_turn_end(
             // `Side::Enemy`, with no owner-side check: the +damage buff lasts
             // only through the enemy turn it was set up to amplify. Bead
             // `…wb8lk.4`.
-            if ctx.side != Side::Enemy {
+            //
+            // v0.115.0 moved the removal to the owner's side's
+            // `BeforeSideTurnStart` (see [`before_side_turn_start`]).
+            if ctx.side != Side::Enemy || state.game_version >= crate::GameVersion::V0_115_0 {
                 return None;
             }
             let owner = owner_of_listener(state, listener);
@@ -9031,13 +9113,6 @@ pub fn before_side_turn_start(
     };
     let power = state.powers.get_by_id(uid.0)?;
     match power.kind {
-        // v0.115.0 Models.Powers/TaintedPower.cs resets on extra turns too.
-        PowerKind::Tainted
-            if state.game_version >= crate::GameVersion::V0_115_0
-                && is_turn_end_participant(state, owner_of_listener(state, listener)?, ctx) =>
-        {
-            Some(smallvec::smallvec![Effect::RemovePower { listener }])
-        }
         PowerKind::Unmovable => {
             let owner = owner_of_listener(state, listener)?;
             if creature_ref_side(owner) != ctx.side {
@@ -9048,6 +9123,29 @@ pub fn before_side_turn_start(
             }
             let mut effects = SmallVec::new();
             effects.push(Effect::SetPowerCounter { listener, value: 0 });
+            Some(effects)
+        }
+        // v0.115.0 `TaintedPower.BeforeSideTurnStart` (TaintedPower.cs:33-40)
+        // replaces the `AfterSideTurnEnd(Enemy)` removal: the power now
+        // leaves when its owner's side starts a turn.
+        //
+        // [decompiled C# omitted — see the cited path]
+        PowerKind::Tainted => {
+            if state.game_version < crate::GameVersion::V0_115_0 {
+                return None;
+            }
+            let owner = owner_of_listener(state, listener)?;
+            if creature_ref_side(owner) != ctx.side {
+                return None;
+            }
+            let mut effects = SmallVec::new();
+            if crate::event_log::armed(state) {
+                effects.push(Effect::FlashPower {
+                    creature: owner,
+                    power: PowerKind::Tainted,
+                });
+            }
+            effects.push(Effect::RemovePower { listener });
             Some(effects)
         }
         PowerKind::HardenedShell => {
@@ -10155,6 +10253,14 @@ pub fn after_death(
         // -> every living player on the owner's side gains Amount energy
         // (`GetTeammatesOf(Owner)` includes the owner). Compost is only ever a
         // player power, so "other side" is the enemy side.
+        //
+        // v0.115.0 dropped the side test for `wasRemovalPrevented`
+        // (CompostPower.cs:24-29), so a death on the owner's own side (a
+        // pet, a teammate) pays too. The engine dispatches this walk only for
+        // a death that was not prevented; the pets' inline deaths reach
+        // Compost through [`compost_after_own_side_death`].
+        //
+        // [decompiled C# omitted — see the cited path]
         PowerKind::Compost
             if state.game_version >= crate::GameVersion::V0_113_0
                 && (ctx.dead_side == Side::Enemy
@@ -10455,13 +10561,36 @@ fn dispatch_after_death_player_powers_seated(state: &mut CombatState, ctx: &Afte
     // (`ShowOffPower.cs`, v0.113.0). A Minion's death, or a Decimillipede
     // segment's while another stands, leaves the power and the card's Aim
     // alone.
-    if ctx.dead_side == Side::Enemy
-        && state.powers.present_kinds().contains(PowerKind::ShowOff)
-        && (state.game_version < crate::GameVersion::V0_115_0
-            || crate::fool::fool(state).is_some_and(|f| f.arrow_attack_depth > 0))
-        && crate::card_effects::should_owner_death_trigger_fatal(state, ctx.dead)
+    //
+    // v0.115.0: only a kill by the latched shot's attack counts, a Minion
+    // is a kill and an Illusion is not (`fool::show_off_shot_kills`).
+    if ctx.dead_side == Side::Enemy && state.powers.present_kinds().contains(PowerKind::ShowOff) {
+        let pays = if state.game_version >= crate::GameVersion::V0_115_0 {
+            crate::fool::show_off_shot_kills(state)
+                && crate::card_effects::show_off_counts_as_kill(state, ctx.dead)
+        } else {
+            crate::card_effects::should_owner_death_trigger_fatal(state, ctx.dead)
+        };
+        if pays {
+            crate::fool::show_off_after_death(state);
+        }
+    }
+}
+
+/// v0.115.0 `CompostPower.AfterDeath` for a player-side death the engine
+/// resolves inline, outside the [`after_death`] walk: the Osty's (the
+/// DieForYou redirect, a direct kill) and Wuppy's. Every Compost on the
+/// players' side gives each living player its Amount
+/// (CompostPower.cs:22-38); before v0.115.0 only an enemy's death did.
+pub(crate) fn compost_after_own_side_death(state: &mut CombatState) {
+    if state.game_version < crate::GameVersion::V0_115_0
+        || !state.powers.present_kinds().contains(PowerKind::Compost)
     {
-        crate::fool::show_off_after_death(state);
+        return;
+    }
+    let amount = crate::coop::players_power_amount(state, PowerKind::Compost);
+    if amount > 0 && (state.player.current_hp > 0 || crate::coop::has_seats(state)) {
+        crate::coop::every_player_gains_energy(state, amount);
     }
 }
 
@@ -11411,7 +11540,54 @@ pub fn collect_before_damage_received(
 #[allow(clippy::inline_always)]
 #[inline(always)]
 pub fn dispatch_after_damage_received(state: &mut CombatState, ctx: &DamageCtx, damage: i32) {
-    after_damage_received_staged(state, ctx, damage, PowerHook::AfterDamageReceived);
+    after_damage_received_staged(state, ctx, damage, PowerHook::AfterDamageReceived, |_| {});
+}
+
+/// [`dispatch_after_damage_received`] for a hit on the player whose block
+/// absorbed `blocked`: `ReflectPower.AfterDamageReceived` (ReflectPower.cs:
+/// 19-25) sends a powered hit's blocked part back at the dealer. It is one of
+/// the player's powers, so it runs with the other player-power lanes, before
+/// the player's relics: a Reflect that kills the last enemy ends the combat
+/// before Centennial Puzzle draws (`IsInProgress`; parity Regent v0.111.0
+/// whole run 3170, where Rust drew three Confused-costed cards first).
+pub(crate) fn dispatch_after_damage_received_to_player(
+    state: &mut CombatState,
+    ctx: &DamageCtx,
+    damage: i32,
+    blocked: i32,
+) {
+    after_damage_received_staged(
+        state,
+        ctx,
+        damage,
+        PowerHook::AfterDamageReceived,
+        |state| reflect_blocked_damage(state, ctx, blocked),
+    );
+}
+
+/// The Reflect lane of [`dispatch_after_damage_received_to_player`]. No-ops
+/// once the player is dead (C# `CreatureCmd.Damage` skips a dead dealer,
+/// CreatureCmd.cs:122).
+fn reflect_blocked_damage(state: &mut CombatState, ctx: &DamageCtx, blocked: i32) {
+    if state.player.current_hp <= 0 || state.player_power_amount(PowerKind::Reflect) <= 0 {
+        return;
+    }
+    let reflect_amt = crate::powers::regent::reflect_damage_to_dealer(
+        blocked,
+        !matches!(ctx.dealer, CreatureRef::Player),
+        ctx.props.is_powered(),
+    );
+    if reflect_amt > 0 {
+        apply_effect(
+            state,
+            Effect::DealHpLoss {
+                dealer: CreatureRef::Player,
+                target: ctx.dealer,
+                amount: reflect_amt,
+                props: ValueProps::UNPOWERED,
+            },
+        );
+    }
 }
 
 /// [`dispatch_after_damage_received`] for `damage::apply_damage`, whose
@@ -11436,6 +11612,7 @@ pub(crate) fn dispatch_after_damage_received_enemy_target(
         ctx,
         damage,
         PowerHook::AfterDamageReceivedEnemyTarget,
+        |_| {},
     );
 }
 
@@ -11450,7 +11627,9 @@ pub(crate) fn dispatch_after_damage_received_enemy_target(
 /// (Inferno, Rupture, Slippery, ...) are the player's own powers and run
 /// before the player's relics: an Inferno counterattack that kills the last
 /// enemy ends the combat before Centennial Puzzle draws. On a hit to an enemy
-/// or an ally pet they run after the player's relics.
+/// or an ally pet they run after the player's relics. `player_lane` is a
+/// player-power lane the caller supplies (Reflect, which needs the hit's
+/// blocked amount); it runs after the other lanes on a player hit only.
 #[allow(clippy::inline_always)]
 #[inline(always)]
 fn after_damage_received_staged(
@@ -11458,6 +11637,7 @@ fn after_damage_received_staged(
     ctx: &DamageCtx,
     damage: i32,
     hook: PowerHook,
+    player_lane: impl FnOnce(&mut CombatState),
 ) {
     let lanes = |state: &mut CombatState| {
         power_hook_dispatch(state, hook, |state| {
@@ -11478,6 +11658,7 @@ fn after_damage_received_staged(
     if player_hit {
         let alive = state.player.current_hp > 0;
         lanes(state);
+        player_lane(state);
         // A lane that killed the player (The Gambit's `CreatureCmd.Kill`, not
         // prevented) takes the player off the rest of the walk: C#
         // `CombatState.Contains` yields a relic only while its
@@ -16908,6 +17089,8 @@ const AFTER_CARD_PLAYED_PLAYER_REACT_KINDS: crate::PowerKindSet =
         PowerKind::Tender,
         PowerKind::Monologue,
         PowerKind::BlackHole,
+        // The Fool's Stretch releases in the ordered walk.
+        PowerKind::Stretch,
     ]);
 
 /// Per-pass sub-masks of [`AFTER_CARD_PLAYED_PLAYER_REACT_KINDS`] (perf
@@ -16947,6 +17130,9 @@ const AFTER_CARD_PLAYED_ORDERED_ENEMY_HIT_KINDS: crate::PowerKindSet =
         // Tender's Strength drain is read by a later power's auto-played
         // attack (Lost Lute), so it walks in application order too.
         PowerKind::Tender,
+        // Stretch's release (`StretchPower.AfterCardPlayed`) decides whether
+        // a later power's auto-played block card (Lost Lute) latches it.
+        PowerKind::Stretch,
     ]);
 
 /// C# `SkittishPower.AfterAttack`
@@ -16969,7 +17155,8 @@ const AFTER_CARD_PLAYED_ORDERED_ENEMY_HIT_KINDS: crate::PowerKindSet =
 /// (`damage::apply_damage_with_final_impl`: Charon's Ashes after Cinder's
 /// exhaust, Juggernaut after Fisticuffs' block; GH #1970).
 ///
-/// `counter` is C#'s `Data.hasGainedBlockThisTurn`: set to 1 on grant, reset
+/// `counter` is C#'s `Data.hasGainedBlockThisTurn`: set to 1 on grant (2
+/// marks a command whose first hit on the owner was blocked), reset
 /// to 0 by the `AfterSideTurnEnd(side != Owner.Side)` analogue in
 /// [`dispatch_after_turn_end`] (player-side turn end, since Skittish only
 /// ever lives on a monster). The power is NOT removed — unlike CurlUp it
@@ -17046,6 +17233,11 @@ fn grant_latched_skittish_body(state: &mut CombatState) {
         for p in &mut state.powers {
             if p.kind == PowerKind::Skittish {
                 p.skip_next_tick = false;
+                // The command's blocked-first-hit mark (`counter == 2`, see
+                // `skittish_after_damage`) lasts one command.
+                if p.counter == 2 {
+                    p.counter = 0;
+                }
             }
         }
     }
@@ -17196,6 +17388,16 @@ fn dispatch_after_card_played_ordered_enemy_hits_body(
             // after Tender auto-plays its attack one Strength down
             // (LostLutePower.cs:24-49; act23 dread Fool:1000 act2 combat@751).
             PowerKind::Tender => tender_after_card_played(state, uid),
+            // `StretchPower.AfterCardPlayed` (StretchPower.cs:96-108) releases
+            // the finished play's latch and spends its start amount here, in
+            // application order: a Stretch applied before Lost Lute is free
+            // again when Lost Lute auto-plays Cho Ready, which then latches
+            // and spends the rest (parity Fool v0.114.0 loadout 5662 act3
+            // combat@594). Applied after it, the auto-play still sees the
+            // latch held. The late `release_stretch` calls in the player
+            // power dispatch stay as the no-walk fallback; a released latch
+            // makes them no-ops.
+            PowerKind::Stretch => crate::fool::release_stretch(state, ctx.card_uid),
             // `BlackHolePower.AfterCardPlayed` (BlackHolePower.cs:21-27): the
             // stars this play spent in `SpendResources` deal the AoE now, in
             // the player's power order — a Calamity applied earlier adds its
@@ -20094,10 +20296,11 @@ pub fn collect_before_side_turn_start(
 /// [`collect_before_side_turn_start`]'s power walk. See
 /// [`MODIFY_DAMAGE_ADDITIVE_KINDS`] on drift safety.
 const BEFORE_SIDE_TURN_START_KINDS: crate::PowerKindSet = crate::PowerKindSet::from_kinds(&[
-    PowerKind::Tainted,
     PowerKind::Aggression,
     PowerKind::HardenedShell,
     PowerKind::Plating,
+    // v0.115.0-only (the removal moved here from `AfterSideTurnEnd`).
+    PowerKind::Tainted,
     PowerKind::Unmovable,
 ]);
 

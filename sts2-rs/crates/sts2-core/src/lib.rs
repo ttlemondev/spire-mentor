@@ -2982,9 +2982,12 @@ pub enum PostChoiceEffect {
     DiscardUnpickedFromDraw,
     /// v0.113.0 KiChant (`KiChant.cs`): its `CardPileCmd.Shuffle` opened a
     /// Stratagem pick, which C# awaits before offering the top `count` draw
-    /// cards, so that offer rides the pick ([`fool::ki_chant_pick`]).
+    /// cards, so that offer rides the pick ([`fool::ki_chant_pick`]). The
+    /// cards that were in the draw pile before the shuffle go back on top
+    /// first ([`fool::ki_chant_return_kept`]): C# does that once `Shuffle`
+    /// returns, after every `AfterShuffle` listener (Biiig Hug's Soot).
     /// GH #1337.
-    KiChantPick(u8),
+    KiChantPick(u8, [Option<CardUid>; 3]),
     /// Dual Wield (`DualWield.cs`, all builds): put `copies` `CreateClone()`s
     /// of the picked hand card into the hand (`CardsVar(1)`, +1 upgraded).
     /// Rides a [`ChoiceKind::CloneChosenCardNextTurn`] pick (Nightmare's
@@ -3203,8 +3206,6 @@ pub struct PendingDrawResume {
 /// [`PendingDrawResume`] in place and has no room to spare.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum DrawThen {
-    /// v0.115.0 Models.Cards/SteadyCadence.cs clears melodies after drawing.
-    LoseMelodies,
     #[default]
     None,
     /// BigBang.cs:41-45 (both builds): GainStars(1), GainEnergy(1), Forge(5).
@@ -3235,9 +3236,10 @@ pub enum DrawThen {
     /// Stoke+: the same, upgraded.
     StokePlus(u8),
     /// FiendFire.cs:36-41: the `DamageCmd.Attack` after its awaited
-    /// exhausts. Packed: the hit count (cards exhausted) in the low nibble,
-    /// the target's `enemy_uids` index in the high nibble.
-    FiendFire(u8),
+    /// exhausts: the target's `enemy_uids` index, then the hit count (cards
+    /// exhausted). A whole byte for the index: `enemy_uids` keeps the dead,
+    /// so a fight that spawns (Fabricator's bots) passes 15 enemies.
+    FiendFire(u8, u8),
     /// FlakCannon.cs:38-45 (v0.111.0): the random-target `DamageCmd.Attack`
     /// after its awaited exhausts; the hit count is the statuses counted
     /// before them.
@@ -3283,7 +3285,7 @@ impl DrawThen {
             self,
             Self::Stoke(_)
                 | Self::StokePlus(_)
-                | Self::FiendFire(_)
+                | Self::FiendFire(..)
                 | Self::FlakCannon(_)
                 | Self::SecondWind(_)
                 | Self::Glowwater
@@ -7808,6 +7810,7 @@ impl CombatState {
         // Melancholy's cost by 1. The damage-kill path goes through
         // `hooks::dispatch_after_death`; this direct kill bypasses it.
         self.reduce_melancholy_cost_on_death();
+        hooks::compost_after_own_side_death(self);
     }
 
     /// Immediately doom-kill every alive enemy whose current HP is at or below
@@ -9213,12 +9216,14 @@ impl CombatState {
             return self.draw_suspending(n, from_hand_draw);
         }
         let hand_len_before = self.player.hand.len();
-        let (moved, shuffles) = crate::cards::draw_signaling_for(
+        let resolved = self.reshuffle_resolved_costs(n);
+        let (moved, shuffles) = crate::cards::draw_signaling_costed(
             &mut self.player,
             n,
             &self.cards,
             &mut self.run_rng.shuffle,
             self.game_version,
+            &resolved,
         );
         // bead sts2-rs-o05r: per-combat cards-drawn counter. Saturate
         // at `u16::MAX` so degenerate infinite-draw scenarios can't alias
@@ -9542,11 +9547,13 @@ impl CombatState {
             // `sts2-rs-draw-end-reshuffle`.
             if self.player.draw.is_empty() && !crate::combat_loop::combat_is_ending(self) {
                 let perfect_fit_order = self.perfect_fit_listener_order();
-                let shuffled = crate::cards::discard_pile_into_draw_pile_signaling_for(
+                let resolved = self.reshuffle_resolved_costs(1);
+                let shuffled = crate::cards::discard_pile_into_draw_pile_signaling_costed(
                     &mut self.player,
                     &self.cards,
                     &mut self.run_rng.shuffle,
                     self.game_version,
+                    &resolved,
                 );
                 if shuffled {
                     // C# `CardPileCmd.Shuffle` order: StableShuffle →
@@ -10371,11 +10378,13 @@ impl CombatState {
             return false;
         }
         let perfect_fit_order = self.perfect_fit_listener_order();
-        let shuffled = crate::cards::discard_pile_into_draw_pile_signaling_for(
+        let resolved = self.reshuffle_resolved_costs(1);
+        let shuffled = crate::cards::discard_pile_into_draw_pile_signaling_costed(
             &mut self.player,
             &self.cards,
             &mut self.run_rng.shuffle,
             self.game_version,
+            &resolved,
         );
         if shuffled {
             let cards_snapshot: Vec<crate::cards::Card> = self.cards.to_vec();
@@ -11114,6 +11123,45 @@ impl CombatState {
         let _ = self.after_card_drawn_walk(uid, from_hand_draw, auto_played, after, last);
     }
 
+    /// The [`crate::cards::ResolvedCosts`] of the discard and draw piles for
+    /// a v0.113+ shuffle pre-sort: each card whose C# `EnergyCost
+    /// .GetResolved()` (local modifiers, then the global
+    /// `Hook.ModifyEnergyCostInCombat` listeners, clamped at 0) differs from
+    /// its clamped local cost. Empty before v0.113.0, whose `CompareTo` stops
+    /// at the upgrade level. Parity Ironclad v0.114.0 whole run 3195: of two
+    /// Entangled Shivs under Tangled, the one Expect a Fight left at a local
+    /// -1 resolves to 0 (the hook skips a negative cost) and the other to 1,
+    /// so C# sorts them apart where Rust tied them.
+    pub(crate) fn pile_resolved_costs(&self) -> crate::cards::ResolvedCosts {
+        let mut out = crate::cards::ResolvedCosts::new();
+        if self.game_version < GameVersion::V0_113_0 {
+            return out;
+        }
+        for &uid in self.player.discard.iter().chain(self.player.draw.iter()) {
+            let Some(card) = self.cards.get(uid.get() as usize - 1) else {
+                continue;
+            };
+            if card.is_x_cost() {
+                continue;
+            }
+            let resolved = crate::hooks::effective_card_cost_inst(self, card, uid);
+            if resolved != card.local_cost().max(0) {
+                out.push((uid, resolved));
+            }
+        }
+        out
+    }
+
+    /// [`Self::pile_resolved_costs`] for a draw of `n` cards, which shuffles
+    /// only when the draw pile runs out with cards in the discard pile.
+    pub(crate) fn reshuffle_resolved_costs(&self, n: i32) -> crate::cards::ResolvedCosts {
+        let short = usize::try_from(n).is_ok_and(|n| self.player.draw.len() < n);
+        if !short || self.player.discard.is_empty() {
+            return crate::cards::ResolvedCosts::new();
+        }
+        self.pile_resolved_costs()
+    }
+
     /// Shuffle the player's draw pile in place and fire the
     /// [`AfterShuffleFn`](crate::relic_effects::AfterShuffleFn) relic-bus
     /// channel exactly once.
@@ -11134,11 +11182,13 @@ impl CombatState {
     /// for the `after_shuffle` surface.
     pub fn shuffle_draw_pile(&mut self) {
         let perfect_fit_order = self.perfect_fit_listener_order();
-        crate::cards::shuffle_draw_and_discard_for(
+        let resolved = self.pile_resolved_costs();
+        crate::cards::shuffle_draw_and_discard_costed(
             &mut self.player,
             &self.cards,
             &mut self.run_rng.shuffle,
             self.game_version,
+            &resolved,
         );
         // Bead `sts2-rs-6ynt.11`: enchantment `modify_shuffle_order`
         // channel. Explicit shuffle path (not an auto-reshuffle) —
@@ -11386,11 +11436,13 @@ impl CombatState {
             return false;
         }
         let perfect_fit_order = self.perfect_fit_listener_order();
-        if crate::cards::discard_pile_into_draw_pile_signaling_for(
+        let resolved = self.reshuffle_resolved_costs(1);
+        if crate::cards::discard_pile_into_draw_pile_signaling_costed(
             &mut self.player,
             &self.cards,
             &mut self.run_rng.shuffle,
             self.game_version,
+            &resolved,
         ) {
             // C# `CardPileCmd.Shuffle`: `Hook.ModifyShuffleOrder`, then
             // `Hook.AfterShuffle`.
@@ -13745,11 +13797,15 @@ fn resolve_apply_sly_in_hand(state: &mut CombatState, pc: &PendingChoice, select
 }
 
 fn resolve_apply_ethereal_in_hand(state: &mut CombatState, pc: &PendingChoice, selection: &[u8]) {
-    for &pick in selection {
-        if let Some(uid) = selected_card_uid(pc, &[pick]) {
-            if let Some(card) = state.cards.get_mut(uid.0.get() as usize - 1) {
-                crate::card_effects::apply_ethereal_keyword(card);
-            }
+    // One pick before v0.115.0; the upgraded SculptingStrike of v0.115.0
+    // picks two, and each turns Ethereal (SculptingStrike.cs:37-40).
+    for &sel in selection {
+        let Some(uid) = pc.options.get(usize::from(sel)).and_then(|o| o.card_uid) else {
+            continue;
+        };
+        let idx = uid.0.get() as usize - 1;
+        if let Some(card) = state.cards.get_mut(idx) {
+            crate::card_effects::apply_ethereal_keyword(card);
         }
     }
 }
@@ -14573,7 +14629,9 @@ fn apply_post_choice_effect(state: &mut CombatState, effect: Option<PostChoiceEf
                 apply_player_power_legacy(state, kind, amount);
             }
         }
-        Some(PostChoiceEffect::KiChantPick(count)) => {
+        Some(PostChoiceEffect::KiChantPick(count, kept)) => {
+            let kept: SmallVec<[CardUid; 3]> = kept.iter().flatten().copied().collect();
+            crate::fool::ki_chant_return_kept(state, &kept);
             crate::fool::ki_chant_pick(state, usize::from(count));
         }
         Some(PostChoiceEffect::ExhaustDrawCardGainStrength {
@@ -25422,6 +25480,7 @@ mod tests {
             GameVersion::V0_111_0,
             GameVersion::V0_113_0,
             GameVersion::V0_114_0,
+            GameVersion::V0_115_0,
         ];
         // C# v0.107.1 / v0.111.0 `Monsters/<Class>.cs` property, apply line.
         let rows: &[(MonsterKind, PowerKind, i32, u8, i32, &[GameVersion])] = &[

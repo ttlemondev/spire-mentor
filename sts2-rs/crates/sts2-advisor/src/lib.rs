@@ -42,6 +42,7 @@ pub mod instinct;
 pub mod instinct_advisor;
 pub mod instinct_combat;
 pub mod instinct_screens;
+pub mod instinct_search;
 pub mod livetree;
 pub mod mirror;
 pub mod mirror_state;

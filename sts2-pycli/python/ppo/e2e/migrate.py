@@ -4,7 +4,8 @@ A lane on a later build (`ppo.e2e.build`) has its own schema hash (the build is 
 it), vocabulary (`vocab_<tag>.tsv`: the previous build's rows, then the new names) and
 content prior, so `--init` refuses the previous build's checkpoint as it stands. The
 shapes are the same (`VOCAB_ROWS` rows either way), so this tool carries the weights
-one build forward (`build.previous`): v0.111.0 -> v0.113.0, v0.113.0 -> v0.114.0.
+one build forward (`build.previous`): v0.111.0 -> v0.113.0, v0.113.0 -> v0.114.0,
+v0.114.0 -> v0.115.0.
 
     STS2_E2E_GAME_VERSION=v0.114.0 STS2_GAME_VERSION=v0.114.0 \\
         python -m ppo.e2e.migrate SRC.pt DST.pt [--filled chars,fool,...] [--twins default]
@@ -30,6 +31,8 @@ one build forward (`build.previous`): v0.111.0 -> v0.113.0, v0.113.0 -> v0.114.0
     hand and cashes it in (Growth transforms one into a copy, Punch of Joy turns them
     into Joy); no old card draws off Sadness, so its row starts as the Sadness
     payoff's.
+  - v0.115.0 adds no id, so it has no twins: every row carries over, and only the
+    stamps and the prior change (v0.115.0 retypes and recosts cards).
 * The prior buffer becomes the lane build's (`content_prior.table()`) when the lane
   declares "content-prior", and DST carries
   this process's stamps (schema, vocab, prior, game version, `--filled`), so the lane's

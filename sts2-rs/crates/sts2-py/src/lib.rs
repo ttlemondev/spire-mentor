@@ -160,6 +160,31 @@ pub(crate) fn parse_game_version(raw: Option<&str>) -> PyResult<sts2_core::GameV
     }
 }
 
+/// Arms the Spire Bench referee's episode key on this thread (GH #2131):
+/// every game `Rng` built from a seed afterwards draws from the key, as the
+/// C# host started with `STS2_KEYED_RNG=1` and `rng_key` does. `None`
+/// disarms. Arm before creating the run: streams built earlier keep the
+/// game's generator.
+#[pyfunction]
+#[pyo3(signature = (key, game_version=None))]
+fn arm_referee_key(key: Option<&[u8]>, game_version: Option<&str>) -> PyResult<()> {
+    let version = parse_game_version(game_version)?;
+    let key = match key {
+        None => None,
+        Some(k) => Some(<[u8; 32]>::try_from(k).map_err(|_| {
+            pyo3::exceptions::PyValueError::new_err("the episode key must be 32 bytes")
+        })?),
+    };
+    sts2_core::dotnet_rng::arm_referee_key(key, version);
+    Ok(())
+}
+
+/// Whether a referee key is armed on this thread.
+#[pyfunction]
+fn referee_key_armed() -> bool {
+    sts2_core::dotnet_rng::referee_key_armed()
+}
+
 pub fn build_seeded_state(seed: u64, ascension: u8) -> CoreCombatState {
     CoreCombatState {
         rng: sts2_core::dotnet_rng::Rng::new((seed) as i32),
@@ -3927,6 +3952,8 @@ pub fn sts2_rs(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(non_removable_cards, m)?)?;
     m.add_function(wrap_pyfunction!(removable_curse_cards, m)?)?;
     m.add_function(wrap_pyfunction!(crystal_sphere_pick, m)?)?;
+    m.add_function(wrap_pyfunction!(arm_referee_key, m)?)?;
+    m.add_function(wrap_pyfunction!(referee_key_armed, m)?)?;
     m.add_function(wrap_pyfunction!(card_kinds, m)?)?;
     m.add_function(wrap_pyfunction!(eternal_granting_enchantments, m)?)?;
     m.add_function(wrap_pyfunction!(version, m)?)?;

@@ -681,17 +681,20 @@ pub fn to_headless_combat_play(state: &Value) -> Result<Value, HeadlessError> {
 }
 
 /// `envelope_game_version`, `None` for the legacy build (v0.107.1): the
-/// build named on the envelope, a hotfix as its base build.
+/// build the game named on the envelope plays on
+/// ([`GameVersion::for_live_game`]), a hotfix its base build and a game
+/// newer than every engine build the newest one.
 ///
 /// # Errors
 ///
-/// [`HeadlessError::GameVersion`] for a build outside the supported set.
+/// [`HeadlessError::GameVersion`] for a build older than every supported
+/// one, or a value that is not a build.
 pub fn game_version(msg: &Value) -> Result<Option<&'static str>, HeadlessError> {
     use sts2_core::game_version::GameVersion;
     match get(msg, "game_version") {
         Value::Null => Ok(None),
         Value::String(s) if s.trim().is_empty() => Ok(None),
-        Value::String(s) => match s.parse::<GameVersion>() {
+        Value::String(s) => match GameVersion::for_live_game(s) {
             Ok(GameVersion::V0_107_1) => Ok(None),
             Ok(v) => Ok(Some(v.as_str())),
             Err(_) => Err(unsupported_game_version(get(msg, "game_version"))),
@@ -804,8 +807,8 @@ mod tests {
         assert_eq!(
             refused.to_string(),
             "Spire Mentor's advisor does not support game version 'v0.99.0' (supported: \
-             v0.107.1, v0.111.0, v0.113.0, v0.114.0, v0.115.0). Update the advisor, or switch the game to a \
-             supported build in Steam (Properties > Betas)."
+             v0.107.1, v0.111.0, v0.113.0, v0.114.0, v0.115.0). Update the advisor, or switch the game to \
+             a supported build in Steam (Properties > Betas)."
         );
     }
 }

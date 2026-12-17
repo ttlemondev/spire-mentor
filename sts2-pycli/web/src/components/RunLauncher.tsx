@@ -1,6 +1,6 @@
 import { useEffect, useId, useState, type CSSProperties } from "react";
 import { assetUrl, type Advisor } from "../api";
-import { e2eAdvisable, e2eGameVersion } from "../advisor";
+import { e2eAdvisable, e2eGameVersion, e2ePlaysMode } from "../advisor";
 import { characterArt, characterInBuild, characterKey } from "../characters";
 import { ASCENSION_LEVELS, ascensionLevel, ascensionModifiers } from "../ascension";
 import { canonicalizeSeed, generateSeed } from "../seed";
@@ -135,6 +135,9 @@ export default function RunLauncher({
   // level), picked apart from the standard one.
   const blitzBlocked = blitzUnavailableReason(backend, runVersion);
   const blitz = mode === "blitz";
+  // The one AI run outside Standard: Instinct's Dread student (Ironclad).
+  const watchSpecial = mode !== "standard" && offCombatBrain === "e2e" && e2eAvailable
+    && e2ePlaysMode(character, mode);
   const ladder = blitz ? BLITZ_LEVELS : ASCENSION_LEVELS;
   const shownAscension = dread ? DREAD_ASCENSION : blitz ? blitzAscension : ascension;
   const level = blitz ? blitzLevel(shownAscension) : ascensionLevel(shownAscension);
@@ -312,7 +315,7 @@ export default function RunLauncher({
             <p className="gs-launch-actiondesc" id={`${ids}-play`}>
               {t("You make every decision — map, cards, fights, shops. AI hints stay off unless you switch them on.")}
             </p>
-            {onAdvisor && e2eAdvisable(e2eAvailable, character, gameVersion, backend) && (
+            {onAdvisor && e2eAdvisable(e2eAvailable, character, gameVersion, backend, mode) && (
               <div className="gs-launch-knobs">
                 <label title={t("Who the AI hints, the policy panel, the choice coach and \"play best\" ask. Search: the combat MCTS in fights, the PPO run policy elsewhere. Instinct: one transformer, no search — for every decision (its ~21 MB net downloads the first time you pick it).")}>
                   {t("advisor")}{" "}
@@ -338,7 +341,7 @@ export default function RunLauncher({
               </p>
               <div className="gs-launch-knobs">
                 <label title={e2eAvailable
-                  ? t("Brain: Heuristic drives card rewards / shops / events / map / rest while the combat MCTS agent searches every fight. Instinct is one transformer that makes EVERY decision, fights included, with no search (Ironclad, Silent, Defect, Regent and Necrobinder on v0.111.0, the Fool on v0.114.0; its ~21 MB net downloads the first time you pick it).")
+                  ? t("Brain: Heuristic drives card rewards / shops / events / map / rest while the combat MCTS agent searches every fight. Instinct is one transformer that makes EVERY decision, fights included, with no search (Ironclad, Silent, Defect, Regent and Necrobinder on v0.111.0, the Fool on v0.115.0; its ~21 MB net downloads the first time you pick it).")
                   : t("Off-combat brain: the heuristic drives card rewards / shops / events / map / rest. Combat itself is always searched by the combat MCTS agent.")}>
                   {t("brain")}{" "}
                   <select
@@ -353,7 +356,7 @@ export default function RunLauncher({
                 </label>
                 {offCombatBrain === "e2e" ? (
                   <span className="gs-launch-hint" data-testid="e2e-note">
-                    {t(character)} · {e2eGameVersion(character)} · {t("act 1 rolled")} · {t("no combat search")}
+                    {t(character)} · {e2eGameVersion(character, mode)} · {t("act 1 rolled")} · {t("no combat search")}
                   </span>
                 ) : (
                   <CombatBudget
@@ -364,11 +367,15 @@ export default function RunLauncher({
                 )}
               </div>
               <button type="button" className="gs-runend-btn gs-runend-btn--secondary gs-launch-go"
-                onClick={onWatch} disabled={busy || dread || blitz} aria-describedby={`${ids}-watch`}>
+                onClick={onWatch} disabled={busy || ((dread || blitz) && !watchSpecial)} aria-describedby={`${ids}-watch`}>
                 <span className="gs-runend-btnface">{busy ? t("Running…") : t("Watch the AI play")}</span>
               </button>
               <p className="gs-launch-footnote">
-                {dread || blitz
+                {watchSpecial
+                  ? t("Instinct plays Dread as Ironclad with a net of its own: Rust engine, {version}, ascension 10.", { version: e2eGameVersion(character, mode) })
+                  : dread && e2eAvailable
+                    ? t("The only AI run in Dread is Instinct as Ironclad. Pick both, or switch the mode to Standard.")
+                  : dread || blitz
                   ? t("AI runs are standard runs. Switch the mode to Standard to watch one.")
                   : offCombatBrain === "e2e"
                     ? t("Instinct plays the run it was trained on: Rust engine, {version}, the rolled act 1.", { version: e2eGameVersion(character) })

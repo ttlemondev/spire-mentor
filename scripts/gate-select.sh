@@ -23,9 +23,12 @@
 #   tests/workbench/ (goldens), python/workbench/, web/src/api.ts,
 #   localization_*/. The rest of python/, tests/, web/, scripts/, src/ (the
 #   C# oracle) is read by pytest only.
-# - pytest reads spire-mentor-mod/ (the mod's Python tools and twins) and
-#   docs/experiments/ (the e2e ops rules); no Rust test does.
-# - Nothing reads the other docs, release/ or spire-bench/: check-public,
+# - pytest reads spire-mentor-mod/ (the mod's Python tools and twins),
+#   docs/experiments/ (the e2e ops rules), spire-bench/view-schema/ (the
+#   view contract, compared with the host's allow-list) and
+#   spire-bench/hidden-state.* (the hidden-state manifest, compared with the
+#   schema); no Rust test does.
+# - Nothing reads the other docs, release/ or the rest of spire-bench/: check-public,
 #   which every gate runs, covers what they export.
 set -euo pipefail
 
@@ -52,7 +55,7 @@ while IFS= read -r p; do
       everything ;;
     sts2-pycli/python/* | sts2-pycli/tests/* | sts2-pycli/web/* | sts2-pycli/scripts/* | sts2-pycli/src/* | sts2-pycli/docs/*)
       py=1 ;;
-    spire-mentor-mod/* | docs/experiments/*)
+    spire-mentor-mod/* | docs/experiments/* | spire-bench/view-schema/* | spire-bench/hidden-state.*)
       py=1 ;;
     docs/* | release/* | spire-bench/*)
       ;;

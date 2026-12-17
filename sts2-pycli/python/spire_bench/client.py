@@ -18,11 +18,13 @@ published transcript of that episode must replay to (``spire_bench.verify``).
 
 from __future__ import annotations
 
+import gzip
+import http.client
 import json
 import random
+import socket
 import time
-import urllib.error
-import urllib.request
+import urllib.parse
 from typing import Any
 
 
@@ -34,42 +36,133 @@ class BenchError(RuntimeError):
 
 
 class SpireBench:
-    """A thin client for the gateway's HTTP API."""
+    """A thin client for the gateway's HTTP API.
 
-    def __init__(self, base_url: str, token: str, timeout: float = 300.0, retries: int = 3) -> None:
+    It keeps one connection open (HTTP/1.1 keep-alive): every decision is a
+    round trip, and a fresh TCP (and TLS) handshake per request would add one
+    or two more to each. One instance is for one thread.
+
+    With ``wait_for_slot`` > 0, a start the gateway refuses for want of a
+    free worker (HTTP 429) is retried for up to that many seconds: nothing
+    started, so nothing is lost. Many agent processes can then share one
+    gateway's slots without counting them. A start whose reply was lost is never resent, because it may
+    have started an episode, and an abandoned episode is a loss.
+
+    Two settings are for an operator on the gateway's own machine, not for an
+    agent: ``unix_socket`` connects through that socket in place of the
+    address in ``base_url`` (a gateway started with ``--uds``), and
+    ``headers`` go out with every request (its ``x-spire-bench-edge``).
+    """
+
+    def __init__(
+        self,
+        base_url: str,
+        token: str,
+        timeout: float = 300.0,
+        retries: int = 3,
+        wait_for_slot: float = 0.0,
+        headers: dict[str, str] | None = None,
+        unix_socket: str | None = None,
+    ) -> None:
         self.base_url = base_url.rstrip("/")
         self.token = token
         self.timeout = timeout
         self.retries = retries
+        self.wait_for_slot = wait_for_slot
+        self.headers = dict(headers or {})
+        self.unix_socket = unix_socket
+        url = urllib.parse.urlsplit(self.base_url)
+        self._tls = url.scheme == "https"
+        self._netloc = url.netloc
+        self._prefix = url.path
+        self._conn: http.client.HTTPConnection | None = None
+        self._used = 0.0
+
+    def _connection(self) -> http.client.HTTPConnection:
+        if self._conn is None:
+            cls = http.client.HTTPSConnection if self._tls else http.client.HTTPConnection
+            conn = cls(self._netloc, timeout=self.timeout)
+            if self.unix_socket is not None:
+                # http.client only connects when it has no socket yet.
+                sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+                sock.settimeout(self.timeout)
+                sock.connect(self.unix_socket)
+                conn.sock = sock
+            self._conn = conn
+        return self._conn
+
+    def _drop(self) -> None:
+        if self._conn is not None:
+            self._conn.close()
+            self._conn = None
+
+    #: Never sent twice: a start may have begun an episode, and a
+    #: registration may have registered the agent (a second try would be
+    #: refused as taken, and hide that the token went with the lost reply).
+    ONCE = ("/v0/episodes", "/v0/register")
+    #: Such a request goes out on a fresh connection when the kept one sat
+    #: idle this long: a server may have closed it (uvicorn does after 5 s),
+    #: and a request that fails that way cannot be resent.
+    IDLE_RECONNECT = 2.0
+
+    def _once(self, method: str, path: str, data: bytes | None) -> tuple[int, bytes]:
+        if path in self.ONCE and time.monotonic() - self._used > self.IDLE_RECONNECT:
+            self._drop()
+        headers = {
+            **self.headers,
+            "Authorization": f"Bearer {self.token}",
+            "Accept-Encoding": "gzip",
+        }
+        if data is not None:
+            headers["Content-Type"] = "application/json"
+        conn = self._connection()
+        try:
+            conn.request(method, self._prefix + path, body=data, headers=headers)
+            resp = conn.getresponse()
+            body = resp.read()
+            if resp.getheader("Content-Encoding") == "gzip":
+                body = gzip.decompress(body)
+        except BaseException:
+            self._drop()
+            raise
+        self._used = time.monotonic()
+        if resp.will_close:
+            self._drop()
+        return resp.status, body
 
     def _call(self, method: str, path: str, body: Any = None) -> Any:
         data = None if body is None else json.dumps(body).encode()
-        req = urllib.request.Request(
-            self.base_url + path,
-            data=data,
-            method=method,
-            headers={"Authorization": f"Bearer {self.token}", "Content-Type": "application/json"},
-        )
-        for attempt in range(self.retries + 1):
+        is_start = path in self.ONCE
+        attempt = 0
+        slot_deadline = time.monotonic() + self.wait_for_slot
+        while True:
             try:
-                with urllib.request.urlopen(req, timeout=self.timeout) as resp:
-                    return json.loads(resp.read())
-            except urllib.error.HTTPError as exc:
-                detail = exc.read().decode("utf-8", "replace")
-                raise BenchError(exc.code, detail) from None
-            except (urllib.error.URLError, TimeoutError, ConnectionError):
+                status, raw = self._once(method, path, data)
+            except (OSError, http.client.HTTPException):
                 # Resending is safe: a step names the seq it answers, and the
-                # gateway returns the same reply for a repeated one.
-                if attempt == self.retries or path == "/v0/episodes":
+                # gateway returns the same reply for a repeated one. A start
+                # is not: it may have begun an episode.
+                if attempt >= self.retries or is_start:
                     raise
                 time.sleep(1.0 + attempt)
-        raise AssertionError("unreachable")
+                attempt += 1
+                continue
+            if status == 429 and is_start and time.monotonic() < slot_deadline:
+                time.sleep(1.0 + random.random())
+                continue
+            if status >= 400:
+                raise BenchError(status, raw.decode("utf-8", "replace"))
+            return json.loads(raw)
 
     def info(self) -> dict[str, Any]:
         return self._call("GET", "/v0/info")
 
-    def start(self, character: str, ascension: int, count: int = 1) -> list[dict[str, Any]]:
-        body = {"character": character, "ascension": ascension, "count": count}
+    def start(
+        self, character: str, ascension: int, count: int = 1, game_mode: str = "standard"
+    ) -> list[dict[str, Any]]:
+        body: dict[str, Any] = {"character": character, "ascension": ascension, "count": count}
+        if game_mode != "standard":
+            body["game_mode"] = game_mode
         return self._call("POST", "/v0/episodes", body)["episodes"]
 
     def step(self, actions: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -81,16 +174,58 @@ class SpireBench:
     def scores(self) -> list[dict[str, Any]]:
         return self._call("GET", "/v0/scores")["scores"]
 
+    # ── an author's account (``spire_bench.author`` is the command line) ─────
+    def register(self, invite: str, agent_id: str) -> str:
+        """Register ``agent_id`` with the operator's invite. The reply's token
+        is shown this once: it becomes this client's token and is returned."""
+        reply = self._call("POST", "/v0/register", {"invite": invite, "agent_id": agent_id})
+        self.token = reply["token"]
+        return self.token
+
+    def entry(self) -> dict[str, Any] | None:
+        """This agent's entry as the gateway holds it, or None."""
+        return self._call("GET", "/v0/entry")["entry"]
+
+    def put_entry(self, profile: dict[str, Any]) -> dict[str, Any]:
+        """Replace this agent's profile (name, author, url, kind, about,
+        compute); its fidelity cards stay."""
+        return self._call("PUT", "/v0/entry", profile)["entry"]
+
+    def put_card(
+        self, character: str, ascension: int, card: dict[str, Any], game_mode: str = "standard"
+    ) -> dict[str, Any]:
+        """Send a fidelity card (``just bench-fidelity-card --json``), in place
+        of the one for the same character, ascension and game mode."""
+        body = {
+            "character": character,
+            "ascension": ascension,
+            "game_mode": game_mode,
+            "card": card,
+        }
+        return self._call("PUT", "/v0/entry/card", body)["entry"]
+
+    def entries(self) -> dict[str, dict[str, Any]]:
+        """Every entry authors sent in, ``{agent id: entry}``."""
+        return self._call("GET", "/v0/entries")["agents"]
+
 
 class VecEnv:
     """``n`` episodes stepped together; one HTTP request per step."""
 
-    def __init__(self, bench: SpireBench, character: str, ascension: int, n: int) -> None:
+    def __init__(
+        self,
+        bench: SpireBench,
+        character: str,
+        ascension: int,
+        n: int,
+        game_mode: str = "standard",
+    ) -> None:
         self.bench, self.character, self.ascension, self.n = bench, character, ascension, n
+        self.game_mode = game_mode
         self.states: list[dict[str, Any]] = []
 
     def reset(self) -> list[dict[str, Any] | None]:
-        self.states = self.bench.start(self.character, self.ascension, self.n)
+        self.states = self.bench.start(self.character, self.ascension, self.n, self.game_mode)
         return self.observations()
 
     def observations(self) -> list[dict[str, Any] | None]:
@@ -149,11 +284,18 @@ def main() -> int:
     ap.add_argument("--token", required=True)
     ap.add_argument("--character", default="Ironclad")
     ap.add_argument("--ascension", type=int, default=0)
+    ap.add_argument("--game-mode", default="standard", help="standard or dread (A10 only)")
     ap.add_argument("--episodes", type=int, default=4)
     ap.add_argument("--seed", type=int, default=0)
     args = ap.parse_args()
     rnd = random.Random(args.seed)
-    env = VecEnv(SpireBench(args.url, args.token), args.character, args.ascension, args.episodes)
+    env = VecEnv(
+        SpireBench(args.url, args.token),
+        args.character,
+        args.ascension,
+        args.episodes,
+        args.game_mode,
+    )
     obs = env.reset()
     while not env.all_done():
         obs = env.step([random_action(o, rnd) if o else None for o in obs])

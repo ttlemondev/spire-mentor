@@ -355,6 +355,9 @@ pub struct ReplayOptions {
     pub coach: bool,
     /// Stop after this many advice requests (0 = all).
     pub limit: usize,
+    /// Instinct's play-time combat search (GH #2150); `None` is off. Not a
+    /// golden option: a golden replays without it.
+    pub instinct_search: Option<sts2_advisor::instinct_search::SearchOptions>,
 }
 
 impl ReplayOptions {
@@ -390,6 +393,7 @@ impl ReplayOptions {
             threads: n("threads", 1),
             coach: o.get("coach").and_then(Value::as_bool).unwrap_or(true),
             limit: usize::try_from(n("limit", 0)).unwrap_or(0),
+            instinct_search: None,
         }
     }
 }
@@ -400,6 +404,7 @@ pub fn build_advisor(
     data_root: &Path,
     settings: Settings,
     instinct_weights: Option<PathBuf>,
+    instinct_search: Option<sts2_advisor::instinct_search::SearchOptions>,
     workbench_logs: Option<&str>,
     log: Logger,
 ) -> Advisor {
@@ -426,7 +431,9 @@ pub fn build_advisor(
         instinct: Arc::new(
             instinct_advisor::InstinctAdvisor::new(weights)
                 .with_fool(data_root.join(instinct_advisor::FOOL_WEIGHTS_RELPATH))
-                .with_fool_v0114(data_root.join(instinct_advisor::FOOL_V0114_WEIGHTS_RELPATH)),
+                .with_fool_v0114(data_root.join(instinct_advisor::FOOL_V0114_WEIGHTS_RELPATH))
+                .with_fool_v0115(data_root.join(instinct_advisor::FOOL_V0115_WEIGHTS_RELPATH))
+                .with_search(instinct_search),
         ),
         wlog: Arc::new(wlog),
         alog: None,
@@ -457,7 +464,14 @@ pub fn replay(
         coach_budget_s: f64::INFINITY,
         ..Settings::default()
     };
-    let mut advisor = build_advisor(data_root, settings, None, None, log);
+    let mut advisor = build_advisor(
+        data_root,
+        settings,
+        None,
+        opts.instinct_search.clone(),
+        None,
+        log,
+    );
     let link = Arc::new(Collect::default());
     if opts.coach {
         advisor.connect(link.clone());

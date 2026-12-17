@@ -54,14 +54,14 @@ internal static class GameVersionFormat
 
     /// <summary>
     /// The build of <paramref name="builds"/> that plays
-    /// <paramref name="version"/>: the build itself, or, for a hotfix (same
-    /// major and minor, higher patch: <c>"v0.113.1"</c>), the newest build of
-    /// that line whose patch is not above it (<c>"v0.113.0"</c>). The game
-    /// ships hotfixes as bug-fix updates, and the advisor runs them on the
-    /// base build's engine (<c>sts2_client.hotfix_base</c>). Null when no
-    /// build fits: a new minor is a content update, not a hotfix, unless
-    /// <see cref="PlaysAs"/> names its line. Both sides are compared in wire
-    /// form (<see cref="Normalize"/>).
+    /// <paramref name="version"/>: the newest one that is not above it. That
+    /// is the build itself, the base build of a hotfix (<c>"v0.113.1"</c>
+    /// plays on <c>"v0.113.0"</c>), and for a line none of the builds is on
+    /// (a new beta the advisor has not ported) the newest build below it, so
+    /// a game update never switches the mod off. Null when every build is
+    /// newer than the version, or the version is not three numbers. Both
+    /// sides are compared in wire form (<see cref="Normalize"/>). Twins:
+    /// <c>sts2_client.live_game_build</c>, Rust <c>GameVersion::for_live_game</c>.
     /// </summary>
     public static string? EngineBuild(string? version, IEnumerable<string> builds)
     {
@@ -70,36 +70,31 @@ internal static class GameVersionFormat
         {
             return null;
         }
-        foreach (var (line, engine) in PlaysAs)
-        {
-            if (line == (major, minor))
-            {
-                return builds.Select(Normalize).Contains(engine) ? engine : null;
-            }
-        }
         string? best = null;
-        long bestPatch = -1;
+        (long, long, long) bestParts = (-1, -1, -1);
         foreach (string b in builds)
         {
             string? bw = Normalize(b);
             if (bw != null && TryParts(bw, out long bMajor, out long bMinor, out long bPatch) &&
-                bMajor == major && bMinor == minor && bPatch <= patch && bPatch > bestPatch)
+                (bMajor, bMinor, bPatch).CompareTo((major, minor, patch)) <= 0 &&
+                (bMajor, bMinor, bPatch).CompareTo(bestParts) > 0)
             {
                 best = bw;
-                bestPatch = bPatch;
+                bestParts = (bMajor, bMinor, bPatch);
             }
         }
         return best;
     }
 
     /// <summary>
-    /// Game lines the advisor has no build of yet, each with the build it
-    /// plays on, for every patch of the line. Empty while every released
-    /// line has a build (v0.114.x played as v0.113.0 this way until GH
-    /// #1924). Twins: <c>sts2_client.PLAYS_AS</c>, Rust
-    /// <c>game_version::PLAYS_AS</c>.
+    /// Whether <paramref name="version"/> is <paramref name="build"/> or a
+    /// later build (<c>AtLeast("v0.115.0", "v0.114.0")</c>). False when
+    /// either is not three numbers.
     /// </summary>
-    public static readonly ((long Major, long Minor) Line, string Engine)[] PlaysAs = { };
+    public static bool AtLeast(string? version, string build)
+    {
+        return EngineBuild(version, new[] { build }) != null;
+    }
 
     /// <summary>The three numbers of a wire-form build (<c>"v0.113.1"</c>).</summary>
     private static bool TryParts(string wire, out long major, out long minor, out long patch)

@@ -40,6 +40,8 @@ export class Workbench {
   has_e2e = () => false;
   set_e2e_fool_error = missing;
   has_e2e_fool = () => false;
+  set_e2e_dread_error = missing;
+  has_e2e_dread = () => false;
   take_run_log = () => "null";
   load_run = missing;
   free = () => {};
@@ -47,6 +49,7 @@ export class Workbench {
   static ppo_champion_file = missing;
   static e2e_file = () => "";
   static e2e_fool_file = () => "";
+  static e2e_dread_file = () => "";
   static mcts_runs = missing;
   static aggregate_runs = missing;
 }

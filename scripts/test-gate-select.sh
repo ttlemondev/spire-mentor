@@ -22,6 +22,10 @@ check "0 0 " README.md docs/plans/x.md release/README.md spire-bench/PROTOCOL.md
 # pytest reads the mod and docs/experiments.
 check "0 1 " spire-mentor-mod/Foo.cs
 check "0 1 " docs/experiments/2026-11-03-ironclad-e2e-v111/ops.md
+# pytest compares the view schema with the host's allow-list.
+check "0 1 " spire-bench/view-schema/v0.111.0.json
+check "0 1 " spire-bench/hidden-state.json
+check "0 1 " spire-bench/hidden-state.md
 # Python that only pytest reads.
 check "0 1 " sts2-pycli/python/ppo/env.py sts2-pycli/tests/test_x.py
 check "0 1 " sts2-pycli/web/src/App.tsx sts2-pycli/src/Sts2Headless/RunSimulator.cs

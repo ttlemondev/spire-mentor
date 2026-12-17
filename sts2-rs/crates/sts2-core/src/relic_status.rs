@@ -54,9 +54,11 @@
 //! inside a room stays `Normal` there, as in C#.
 //!
 //! Winged Boots, Pael's Tooth and Pael's Wing keep their state on the run
-//! ([`RunState`] fields no fight copies), so a fight read without the run
-//! (`DisplayCtx::run` empty, as on the combat wire) shows them `Normal` with
-//! no counter.
+//! ([`RunState`] fields), so combat entry copies the number C# shows on each
+//! into its fight counter ([`run_carried_counter`]): the counter the C# view
+//! sends and the board import reads back. A fight read without the run
+//! (`DisplayCtx::run` empty, as on the combat wire) reads that counter; a
+//! read with the run reads the run fields.
 
 use crate::relics::RelicKind;
 use crate::runstate::RunState;
@@ -120,6 +122,31 @@ impl DisplayCtx<'_> {
             .map(|c| c.game_version)
             .or(self.run.map(|rs| rs.game_version))
             .unwrap_or_default()
+    }
+}
+
+/// The fight counter of a relic whose state lives on the run: the number C#
+/// shows on it (`DisplayAmount`, 0 while `ShowCounter` is off), which is what
+/// the C# view sends as its `counter` and the board import reads back.
+/// Combat entry seeds it (`sts2-content` `run_bridge`), so a fight read on its
+/// own (the combat wire) shows these relics as C# does. `None` for every
+/// other relic.
+///
+/// * Winged Boots: `3 - TimesUsed`, hidden once used up (WingedBoots.cs:22-26).
+/// * Pael's Tooth: the cards it holds (PaelsTooth.cs:27-48).
+/// * Pael's Wing: `RewardsSacrificed % 2` (PaelsWing.cs:28-40).
+#[must_use]
+pub fn run_carried_counter(rs: &RunState, kind: RelicKind) -> Option<i32> {
+    match kind {
+        RelicKind::WingedBoots => {
+            let used = i32::try_from(rs.winged_boots_off_path_used).unwrap_or(i32::MAX);
+            Some((3 - used).max(0))
+        }
+        RelicKind::PaelsTooth => {
+            Some(i32::try_from(rs.paels_tooth_stored.len()).unwrap_or(i32::MAX))
+        }
+        RelicKind::PaelsWing => Some(i32::try_from(rs.pael_sacrificed_count() % 2).unwrap_or(0)),
+        _ => None,
     }
 }
 
@@ -352,12 +379,8 @@ fn live_display(
         RelicKind::Girya => (Normal, Some(c)),
         // `ElitesDefeated`; the engine counts down from 5.
         RelicKind::SwordOfStone => (Normal, Some(5 - c)),
-        // `RewardsSacrificed % 2`, a run field the fight does not copy.
-        RelicKind::PaelsWing => (
-            Normal,
-            ctx.run
-                .map(|rs| i32::try_from(rs.pael_sacrificed_count() % 2).unwrap_or(0)),
-        ),
+        // `RewardsSacrificed % 2`, a run field ([`run_carried_counter`]).
+        RelicKind::PaelsWing => (Normal, Some(run_carried(ctx, kind, c))),
         // Cards played this turn, in combat only. v0.113.0 counts
         // `History.CardPlaysStarted` this turn.
         RelicKind::VelvetChoker => (
@@ -565,26 +588,31 @@ fn live_display(
         // "gave relic" mark.
         RelicKind::WongosMysteryTicket => (spent(c < 0), (0..5).contains(&c).then_some(5 - c)),
         // `3 - TimesUsed` off-path moves, greyed out at 0 (WingedBoots.cs:24-99),
-        // a run field the fight does not copy.
-        RelicKind::WingedBoots => match ctx.run {
-            Some(rs) => {
-                let used = i32::try_from(rs.winged_boots_off_path_used).unwrap_or(i32::MAX);
-                (spent(used >= 3), (used < 3).then_some(3 - used))
-            }
-            None => (Normal, None),
-        },
+        // a run field ([`run_carried_counter`]).
+        RelicKind::WingedBoots => {
+            let left = run_carried(ctx, kind, c);
+            (spent(left <= 0), (left > 0).then_some(left))
+        }
         // The cards it holds (shown while any), greyed out once empty
-        // (PaelsTooth.cs:27-118), a run field the fight does not copy. The
+        // (PaelsTooth.cs:27-118), a run field ([`run_carried_counter`]). The
         // status is written after the stash pick resolves.
         RelicKind::PaelsTooth => match ctx.run {
-            Some(rs) if !paels_tooth_stash_open(rs) => {
-                let n = i32::try_from(rs.paels_tooth_stored.len()).unwrap_or(i32::MAX);
-                (spent(n == 0), (n > 0).then_some(n))
+            Some(rs) if paels_tooth_stash_open(rs) => (Normal, None),
+            _ => {
+                let n = run_carried(ctx, kind, c);
+                (spent(n <= 0), (n > 0).then_some(n))
             }
-            _ => (Normal, None),
         },
         _ => (Normal, None),
     }
+}
+
+/// A run-carried relic's shown number ([`run_carried_counter`]): off the run
+/// when it is known, else the fight counter combat entry seeded with it.
+fn run_carried(ctx: DisplayCtx<'_>, kind: RelicKind, counter: i32) -> i32 {
+    ctx.run
+        .and_then(|rs| run_carried_counter(rs, kind))
+        .unwrap_or(counter)
 }
 
 /// Pael's Tooth's `AfterObtained` pick is open: the stash choice, or the
@@ -854,11 +882,38 @@ mod tests {
             display(RelicKind::WingedBoots, 0, run(&rs)).counter,
             Some(2)
         );
+    }
+
+    /// GH #2004: a fight read without its run (the combat wire) reads the
+    /// number combat entry copied into the counter, as C# shows it.
+    #[test]
+    fn run_carried_relics_read_the_fight_counter_without_the_run() {
         let s = combat();
-        assert_eq!(
-            display(RelicKind::WingedBoots, 0, fight(&s)),
-            RelicDisplay::default()
-        );
+        let d = display(RelicKind::WingedBoots, 2, fight(&s));
+        assert_eq!((d.status, d.counter), (NORMAL, Some(2)));
+        let d = display(RelicKind::WingedBoots, 0, fight(&s));
+        assert_eq!((d.status, d.counter), (DISABLED, None));
+        let d = display(RelicKind::PaelsTooth, 3, fight(&s));
+        assert_eq!((d.status, d.counter), (NORMAL, Some(3)));
+        let d = display(RelicKind::PaelsTooth, 0, fight(&s));
+        assert_eq!((d.status, d.counter), (DISABLED, None));
+        let d = display(RelicKind::PaelsWing, 1, fight(&s));
+        assert_eq!((d.status, d.counter), (NORMAL, Some(1)));
+    }
+
+    /// The seeded counter is the number the run read shows.
+    #[test]
+    fn run_carried_counter_is_the_run_display_counter() {
+        let mut rs = RunState {
+            winged_boots_off_path_used: 1,
+            ..Default::default()
+        };
+        assert_eq!(run_carried_counter(&rs, RelicKind::WingedBoots), Some(2));
+        rs.winged_boots_off_path_used = 4;
+        assert_eq!(run_carried_counter(&rs, RelicKind::WingedBoots), Some(0));
+        assert_eq!(run_carried_counter(&rs, RelicKind::PaelsTooth), Some(0));
+        assert_eq!(run_carried_counter(&rs, RelicKind::PaelsWing), Some(0));
+        assert_eq!(run_carried_counter(&rs, RelicKind::Anchor), None);
     }
 
     /// `PaelsTooth.UpdateCardList` writes the status only once its

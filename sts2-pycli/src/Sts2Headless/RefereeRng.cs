@@ -248,6 +248,47 @@ internal static class RefereeRng
     }
 
     /// <summary>
+    /// Replaces the key outside referee mode: from here on every stream
+    /// draws from <paramref name="key"/>, and from its first draw, so what a
+    /// stream gives does not depend on how much the host drew before. The
+    /// Spire Bench loader keys a loaded state from its fill seed this way
+    /// (PublicStateLoader.cs).
+    /// </summary>
+    public static void Rekey(byte[] key)
+    {
+        if (Referee.Mode)
+            throw new InvalidOperationException("the referee's key is set once");
+        if (key.Length != 32)
+            throw new ArgumentException("a key must be 32 bytes");
+        lock (Gate)
+        {
+            if (!Armed)
+                throw new InvalidOperationException("no key is set: start the run with an rng_key first");
+            _episodeKey = (byte[])key.Clone();
+            foreach (var weak in Tracked)
+            {
+                if (!weak.TryGetTarget(out var rng) || !Streams.TryGetValue(rng, out var stream)) continue;
+                stream.Key = null;
+                CounterRef(rng) = 0;
+            }
+        }
+    }
+
+    /// <summary>
+    /// A digest of the key in use, for a loader's report of its hidden state.
+    /// Never available to a referee: its key is the episode's secret.
+    /// </summary>
+    public static string Fingerprint()
+    {
+        if (Referee.Mode)
+            throw new InvalidOperationException("the referee's key has no public digest");
+        lock (Gate)
+        {
+            return _episodeKey == null ? "" : Convert.ToHexString(SHA256.HashData(_episodeKey), 0, 8).ToLowerInvariant();
+        }
+    }
+
+    /// <summary>
     /// Returns null when every tracked stream's game generator is untouched
     /// since it was keyed, else a description of the first stream that moved.
     /// </summary>

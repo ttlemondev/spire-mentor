@@ -4,7 +4,8 @@ The learner claims a request from ``<lane>/evals/queue/`` and runs this module
 on it at nice 10::
 
     python -m ppo.e2e.eval_runner REQUEST --out OUT [--evals DIR] [--pin DIR]
-        [--device cpu] [--policy ppo.e2e.net:make_student] [EVALUATE_RUN_ARGS ...]
+        [--device cpu] [--policy ppo.e2e.net:make_student] [--rust-env]
+        [EVALUATE_RUN_ARGS ...]
 
 It does three things:
 
@@ -33,6 +34,14 @@ It does three things:
    file's fields to ``evals/done/<id>.json``; the driver reads a result only
    when ``runs`` equals the request's ``n``.
 
+``--rust-env`` plays the request on the Rust env with the packed student
+(`ppo.e2e.rseval`: the same games and tokens, ~4.5x less CPU and ~half the GPU
+time) in ``RS_EVAL_PROCS`` processes of ``RS_EVAL_GAMES`` games each, in place of
+``EVAL_MAX_PROCS`` processes; its policy name puts it in an arm of its own. A
+``--procs`` or ``--games`` among the arguments passed on wins. It refuses, before
+exporting anything, an ``"env": "human"`` request (the held-out starts are a
+Python env), a ``--policy`` other than the default and an ``--env`` passed on.
+
 ``--pin`` defaults to ``E2E_PIN``, then ``STS2_WHEEL_PIN`` (the watchdog sets
 the latter for the learner); ``--evals`` defaults to ``E2E_EVALS``, then
 ``~/runs/e2e/evals``. Arguments the runner doesn't know go to
@@ -58,6 +67,10 @@ from . import ops_contract as OC
 from . import panels as P
 
 DEFAULT_POLICY = "ppo.e2e.net:make_student"
+# `--rust-env`: 4 x 128 plays the 2,000 DEV seeds in the wall time of 18 x 32 on the
+# reference (the i9 laptop; 8 x 64 is ~1.6x faster at ~1.3x the CPU).
+RS_EVAL_PROCS = 4
+RS_EVAL_GAMES = 128
 RESULT = "result.json"
 #: Ops panels (`ops_contract.EVAL_PANELS`) -> the runner panel they slice.
 OPS_PANELS = dict.fromkeys(OC.EVAL_PANELS, "DEV")
@@ -94,6 +107,25 @@ def arm_name(req: Mapping[str, Any], state_sha256: str, stack: str = "") -> str:
     directory name."""
     rid = re.sub(r"[^A-Za-z0-9_.-]+", "_", str(req.get("id") or "eval")).strip("._") or "eval"
     return f"{rid}_{state_sha256[:8]}" + (f"_{stack}" if stack else "")
+
+
+KNOWN_ENVS = ("human",)
+
+
+def check_rust_env(request: Path, req: dict[str, Any], policy: str, extra: Sequence[str]) -> None:
+    """Refuse what `--rust-env` would silently override, before any export: a
+    request env (the held-out starts are a Python env; an unknown one gets the
+    usual error), a ``--policy`` other than the default, and an ``--env`` among the
+    arguments passed on (the arm name carries neither, so the arm would mix envs)."""
+    env = req.get("env")
+    if env and env not in KNOWN_ENVS:
+        raise RunnerError(f"{request}: unknown env {env!r} (known: {', '.join(KNOWN_ENVS)})")
+    if env:
+        raise RunnerError(f"{request}: --rust-env plays fresh runs, not env {env!r}")
+    if policy != DEFAULT_POLICY:
+        raise RunnerError(f"--rust-env plays the packed student; it can't take --policy {policy}")
+    if any(a == "--env" or a.startswith("--env=") for a in extra):
+        raise RunnerError("--rust-env sets the env; it can't take --env")
 
 
 def stack_id(pin: str | None, device: str, policy: str) -> str:
@@ -161,6 +193,7 @@ def run_request(
     pin: str | None,
     device: str = "cpu",
     policy: str = DEFAULT_POLICY,
+    rust_env: bool = False,
     extra: Sequence[str] = (),
     run: Callable[..., Any] = subprocess.run,
     report: Callable[..., dict[str, Any]] = read_report,
@@ -188,12 +221,20 @@ def run_request(
     sha = ckpt.sha256_file(state)
     if req.get("sha256") and req["sha256"] != sha:
         raise RunnerError(f"state {state}: sha256 {sha} is not the request's {req['sha256']}")
+    if rust_env:
+        check_rust_env(request, req, policy, extra)
     out.mkdir(parents=True, exist_ok=True)
     student = out / f"{variant}.pt"
     if not student.is_file():
         export_variant(str(state), variant, str(student))
+    if rust_env:
+        from . import rseval
+
+        policy = rseval.POLICY
+        extra = ["--env", rseval.ENV, "--games", str(RS_EVAL_GAMES), *extra]
     arm = arm_name(req, sha, stack_id(pin, device, policy))
-    procs = max(1, min(int(req.get("max_procs") or OC.EVAL_MAX_PROCS), OC.EVAL_MAX_PROCS))
+    cap = RS_EVAL_PROCS if rust_env else OC.EVAL_MAX_PROCS
+    procs = max(1, min(int(req.get("max_procs") or cap), cap))
     character = str(req.get("character") or "")
     if character:
         from .factory import CHARACTER_ENV, CHARACTERS, CHARS_ENV
@@ -219,7 +260,7 @@ def run_request(
         if os.environ.get(BANK_ENV):
             extra = ["--set-env", f"{BANK_ENV}={os.environ[BANK_ENV]}", *extra]
     elif req.get("env"):
-        raise RunnerError(f"{request}: unknown env {req['env']!r} (known: human)")
+        raise RunnerError(f"{request}: unknown env {req['env']!r} (known: {', '.join(KNOWN_ENVS)})")
     argv = evaluate_argv(
         arm,
         panel,
@@ -260,7 +301,7 @@ def run_request(
 
 def main(argv: Sequence[str] | None = None) -> int:
     ap = argparse.ArgumentParser(
-        prog="python -m ppo.e2e.eval_runner", description=__doc__.split("\n\n")[0]
+        prog="python -m ppo.e2e.eval_runner", description=(__doc__ or "").split("\n\n")[0]
     )
     ap.add_argument("request")
     ap.add_argument("--out", required=True)
@@ -268,6 +309,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     ap.add_argument("--pin", default=None)
     ap.add_argument("--device", default="cpu")
     ap.add_argument("--policy", default=DEFAULT_POLICY)
+    ap.add_argument(
+        "--rust-env",
+        action="store_true",
+        help="play on the Rust env with the packed student (ppo.e2e.rseval)",
+    )
     args, extra = ap.parse_known_args(argv)
     evals = Path(args.evals or default_evals()).expanduser().resolve()
     try:
@@ -278,6 +324,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             pin=args.pin or default_pin(),
             device=args.device,
             policy=args.policy,
+            rust_env=args.rust_env,
             extra=extra,
         )
     except RunnerError as e:

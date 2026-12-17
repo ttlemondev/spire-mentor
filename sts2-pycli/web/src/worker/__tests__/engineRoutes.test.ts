@@ -843,6 +843,76 @@ describe("engine routes — the Fool's own net", () => {
   });
 });
 
+/** The double with Ironclad's Dread net: a Dread run answers 424 naming the
+ *  Dread file until that net is loaded. */
+class DreadWorkbench extends FoolWorkbench {
+  dread = 0;
+  call(method: string, route: string, body_json: string): string {
+    if (route === "/api/live/start-faithful") {
+      const b = JSON.parse(body_json);
+      if (b.e2e) this.live = { ...this.live, dread: b.game_mode === "dread" };
+    }
+    if (route === "/api/live/run-mode-step" && this.live?.dread && !this.dread) {
+      this.calls.push(`${method} ${route} ${body_json}`);
+      return reply(424, { detail: `no Instinct net loaded (dread.e2ew not fetched yet)` });
+    }
+    return super.call(method, route, body_json);
+  }
+  load_e2e(bytes: Uint8Array): string {
+    if (bytes[0] === 7) {
+      this.dread = bytes.length;
+      return reply(200, { ok: true, file: "dread.e2ew" });
+    }
+    return super.load_e2e(bytes);
+  }
+  set_e2e_dread_error(): void {}
+  has_e2e_dread(): boolean {
+    return this.dread > 0;
+  }
+}
+
+describe("engine routes — Ironclad's Dread net", () => {
+  const files = { e2eFile: "student.e2ew", e2eFoolFile: "fool.e2ew", e2eDreadFile: "dread.e2ew" };
+  const fetchAll = () =>
+    vi.fn(async (file: string) =>
+      file === "dread.e2ew" ? new Uint8Array([7, 7]) : file === "fool.e2ew" ? new Uint8Array([9, 9]) : new Uint8Array([1]));
+
+  it("a Dread Ironclad e2e start fetches only the Dread net", async () => {
+    const fetchE2e = fetchAll();
+    const wb = new DreadWorkbench();
+    const engine = createEngine({ wb, kv: memoryKv(), saveHeader, ...files, fetchE2e });
+    await engine.handle("POST", "/api/live/start-faithful", {
+      e2e: true, character: "Ironclad", seed: "run_1", game_mode: "dread",
+    });
+    expect(fetchE2e).toHaveBeenCalledTimes(1);
+    expect(fetchE2e).toHaveBeenCalledWith("dread.e2ew");
+    expect(wb.has_e2e_dread()).toBe(true);
+    expect(wb.has_e2e()).toBe(false);
+    expect((await engine.handle("POST", "/api/live/run-mode-step", {})).status).toBe(200);
+  });
+
+  it("a resumed Dread run fetches the Dread net on its 424 and retries once", async () => {
+    const fetchE2e = fetchAll();
+    const wb = new DreadWorkbench();
+    const engine = createEngine({ wb, kv: memoryKv(), saveHeader, ...files, fetchE2e });
+    wb.live = { steps: 1, character: "Ironclad", dread: true };
+    const r = await engine.handle("POST", "/api/live/run-mode-step", {});
+    expect(r.status).toBe(200);
+    expect(fetchE2e).toHaveBeenCalledTimes(1);
+    expect(fetchE2e).toHaveBeenCalledWith("dread.e2ew");
+    expect(wb.calls.filter((c) => c.startsWith("POST /api/live/run-mode-step")).length).toBe(2);
+  });
+
+  it("a standard Ironclad e2e start still fetches the all-character net", async () => {
+    const fetchE2e = fetchAll();
+    const wb = new DreadWorkbench();
+    const engine = createEngine({ wb, kv: memoryKv(), saveHeader, ...files, fetchE2e });
+    await engine.handle("POST", "/api/live/start-faithful", { e2e: true, character: "Ironclad", seed: "run_1" });
+    expect(fetchE2e).toHaveBeenCalledWith("student.e2ew");
+    expect(wb.has_e2e_dread()).toBe(false);
+  });
+});
+
 describe("engine routes — the seed checker", () => {
   it("stores an attempt's log with the run logs, suffixing a clash", async () => {
     const fetchE2e = vi.fn(async () => new Uint8Array([1]));

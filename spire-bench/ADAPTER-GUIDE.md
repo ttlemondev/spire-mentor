@@ -18,6 +18,18 @@ no search), play the real game through the referee as it plays natively. On
 After about fifty rebuild fixes it reached 78.7% vs 79.7% with a stronger
 net. Every trap below cost that project at least one seed.
 
+A second project connected a search agent: SuperVakuu, a whole-run
+Necrobinder agent with its own simulator and a Gumbel tree search per
+decision. On 300 seeds it started at 75.0% through the view vs 87.7%
+native (A10). After about a hundred import fixes, 2,500 seeds gave 85.3% vs
+86.5% (−1.2 pp, SE 0.8), against +0.1 pp between two native runs with
+different search seeds. Fixing the reward and state imports that the
+divergence split pointed at (non-combat reward screens, Neow card groups, a
+few relic and monster counters) brought it to 86.1% vs 86.5% on the same
+2,500 seeds (−0.4 pp, SE 0.8; +0.8 pp paired against the previous view
+run). Showing a gap under 1 pp with confidence would take about 10,000
+seeds at this variance. Section 6 covers what a search agent adds.
+
 ## 1. Choose the rebuild shape
 
 There are two shapes, and most adapters end up as a mix of both:
@@ -115,6 +127,10 @@ divergence found at the exact decision that caused it. This catches most
 in-fight bugs. It cannot catch run-level ones (rewards, events, map), which
 need 2.2.
 
+`LOADER.md` has this check as a program: give it your loader and a
+recording, and it reports the desync rate, the fields that differ most and
+the first differences, next to a round-trip and a resample check.
+
 ### 2.5 Hygiene that bit us
 
 - **Freeze the build while a dump runs.** Rebuilding the game host or your
@@ -127,6 +143,105 @@ need 2.2.
   results until we filtered them out.
 - **Keep every dump's diff file.** The history of first-difference floors is
   how you prove a fix helped and nothing else regressed.
+
+### 2.6 The fidelity card
+
+An adapter entry publishes a fidelity card: what playing through the view
+costs your agent, measured by you on the same seeds both ways. One script
+writes it from a native dump and a through-view dump:
+
+```
+just bench-fidelity-card native/ view/ --conformance report.json --title "My agent"
+```
+
+from `sts2-pycli/`, or `python -m spire_bench.fidelity` with
+`sts2-pycli/python` on the path. It needs the standard library only.
+
+**What you publish** is the card the script writes with `--json card.json`,
+and nothing else. Your code, your weights and your dumps stay with you: an
+entry may be closed source. The script is public so that every card is
+computed the same way, and the leaderboard marks a card as reported by its
+author. The card names up to five paths of your agent's input (the
+first-difference line); rename them in the dump if a name says more than
+you want to publish.
+
+**How you send it.** On a season that takes registrations you send the card
+yourself, with your agent's token in `SPIRE_BENCH_TOKEN`:
+
+```
+just bench-entry <url> profile.json          # once: {"kind": "adapter", "name": ..., ...}
+just bench-entry <url> --card card.json --character Regent --ascension 10
+```
+
+(`python -m spire_bench.author entry ...` without `just`.) One card per
+character, ascension and game mode; a new one replaces the one before. The
+gateway refuses a card whose numbers do not follow from its counts or whose
+failure budget is not the season's, and says which. `PROTOCOL.md`,
+"Registration and entries", has the calls behind it and how you get the
+token. On a season without registration, send both files to the operator.
+
+**The dump format.** A dump is a `.jsonl` file, or a folder of them read in
+name order. It holds two kinds of row:
+
+```json
+{"seed": "A1B2C3", "won": true}
+{"seed": "D4E5F6", "error": "timeout"}
+{"seed": "A1B2C3", "act": 1, "floor": 3, "kind": "combat_play", "input": {"hp": 71, "hand": [{"id": "Strike", "cost": 1}]}, "desync": false}
+```
+
+- An **episode row** per seed: `won`, or `error` with the reason the episode
+  did not finish. One row per seed; a rerun replaces the row, it does not
+  add one.
+- A **decision row** per decision, in the order played: `act`, `floor`,
+  `kind` and `input`, what your agent read (2.2). Make `input` an object
+  keyed by feature or section. The card names a first difference by its path
+  with list positions left out (`hand[].cost`), so a bare tensor gives one
+  bucket and tells you nothing. Inputs are compared exactly, so round floats
+  the same way on both sides; `1`, `1.0` and `true` count as one value.
+- `desync` on a through-view decision row says whether your one-step
+  prediction for that decision failed (2.4). Leave it out where you did not
+  check.
+
+An agent that reads a tensor has to name its columns to get a useful
+first-difference line. `bench_agents/rows_to_fidelity_dump.py`
+(`sts2-pycli/python/`) does it for our own agent, and shows the three things
+a converter has to settle: what order means nothing to the net (it sorts the
+tokens of a section), which rows no decision used (it drops them), and which
+difference is known and accepted (it leaves that column out).
+
+Decision rows are optional. A line of the card with nothing behind it reads
+"not measured". The dump loop of 2.2 wants them for 40 to 50 seeds; the card
+wants results for at least 1,600.
+
+**What the card says.**
+
+| Line | From |
+|---|---|
+| Native win rate | the native dump's results, Wilson 95% |
+| Through-view win rate, same seeds | seeds both arms finished: seeds won only through the view, only natively, the gap and an exact McNemar test (2.3) |
+| Identical runs | seeds whose decision rows match the native run's at every decision (2.2) |
+| First difference | the feature of the first differing input per seed, the five most frequent |
+| One-step desync rate | per 1,000 decisions: from conformance reports (`--conformance`, the JSON of `Report.summary()`, `LOADER.md`), else from the `desync` marks |
+| Failure rate | through-view episodes without a result, by reason |
+| Bounds | the through-view win rate with failures counted as losses, and as wins |
+
+**The seed set is the denominator.** A seed with no result in the
+through-view dump is a failure ("never started", or "no result" when it has
+decision rows), not a pair to leave out. Pass `--seeds <file>` (one seed a
+line) when a seed may be missing from both dumps.
+
+**The failure budget.** A season commits to the largest share of episodes an
+adapter may fail (`failure_budget` in the commitment; 1% when you name
+none). The two bounds are exactly the failure rate apart, so above the
+budget they say nothing: the card is marked incomplete and the script exits
+with status 1. Pass `--commitment commitment.json` to use the season's
+budget.
+
+Use the vanilla seed for a card: both arms then play the run the game deals
+for the seed string, and fewer pairs split for a reason that is not your
+adapter's (18% of our pairs ended differently, against 39% on keyed dice).
+The same gap needs about twice the seeds on keyed dice (`--rng keyed` marks
+such a card).
 
 ## 3. Traps
 
@@ -216,8 +331,11 @@ the game case that showed it in brackets.
 ### Events
 
 - **Rolled amounts.** Gold, HP and damage that an event rolled are in the
-  option text. Parse them from the screen; never let your simulator roll its
-  own (Jungle Maze's gold).
+  option's `title_vars` and `description_vars`, as numbers; a rolled relic,
+  card or potion is there by model id and a rolled type or rarity by enum
+  member (`PROTOCOL.md`, "The view contract"). Read them there, never from
+  the sentence, and never let your simulator roll its own (Jungle Maze's
+  gold).
 - **Replayed pages.** If you rebuild a multi-page event by replaying earlier
   pages, the replay must hold the screen's deck, HP and gold at each page.
 - **Fight-starting events.** The fight's `encounter_id` names the event's
@@ -235,6 +353,14 @@ the game case that showed it in brackets.
   Waterfall Giant's gun), or a "woken by damage" flag (the Lagavulin
   Matriarch) is not in the view. Infer it (section 4) and carry it, keyed by
   `combat_id`.
+- **A stun replaces the telegraph.** A stun sets the enemy's next move on the
+  spot, and the game does not log the move it replaced. Keep the
+  telegraphed move in your move log and read the stun intent as a stun, not
+  as the catalog move that happens to render the same.
+- **Hits a summon absorbed.** Damage that Osty takes for you is not a hit
+  you blocked, even when a turn-start summon heals or revives Osty before
+  you look again (Emotion Chip reads it). Compare HP against max HP gained,
+  not HP alone.
 - **Stolen cards.** A thief shows the card it holds (`stolen_cards`). That
   card is out of your deck until the thief dies. Count it out once, not once
   per rebuild.
@@ -249,6 +375,26 @@ the game case that showed it in brackets.
   (Sword of Stone counts down in one, up in the other).
 - **Second boss.** At A10 the act-3 second boss is shown from act entry
   (`map.second_boss`). Read it there.
+- **Run odds your simulator keeps.** The card-rarity offset and the potion
+  drop chance are not in the view, but every reward screen you saw moves
+  them by a fixed rule. Track them from the rewards you were offered, and
+  apply the game's exceptions (White Beast Statue forces a potion without
+  moving the odds; an event fight's extra potion is not the rolled one).
+- **Counters on cards and relics.** A quest card's progress (Dowsing,
+  Guilty) and a relic's hidden tally (Toy Box) show as text or a counter.
+  Rebuild your simulator's field from what is shown, not from zero.
+- **Saved card properties.** A few cards carry state for the whole run (Mad
+  Science's chosen variant, The Scythe's growth). The view shows the
+  result in the card's text and numbers. Rebuild it; a card rebuilt from its
+  id alone is a different card.
+- **Reward screens outside a fight.** Events, relics and rest sites open the
+  same `rewards` screen as a fight (`PROTOCOL.md`). Give your agent its run
+  state there too. If you hand it a bare list of choices, it cannot see
+  that the belt is full and that discarding a potion for the new one is
+  open.
+- **Statuses your simulator does not have.** The game marks some relics
+  `active` where your simulator never does (Pantograph before a boss). Map
+  the status to what your simulator would hold at that point.
 
 ## 4. Inferring what the view hides
 
@@ -303,3 +449,45 @@ Who keeps which state:
 5. Stop when the remaining buckets are inherent to the view: the seeds that
    still differ do so only in hidden information. That is the price of the
    view, and it shows up as the difference between native and through-view.
+
+## 6. Search agents
+
+A search agent rebuilds a state and then explores from it, so a rebuild
+error also reaches every simulated future. What the SuperVakuu project
+added to the loop above:
+
+- **Three arms, not two.** Run the agent natively twice, with two search
+  seeds, beside the run through the view. The two native arms give the
+  noise floor: how often runs end differently, and how far win rates move,
+  from search noise alone. Judge the view arm against that floor, not
+  against zero. A GPU search can also depend on which runs share a batch:
+  SuperVakuu's native runs repeat exactly only when the same seeds run
+  together, so rerun a native subset as the same batch before you call a
+  difference a change.
+- **Classify every first divergence.** For each seed, find the first
+  decision where the view arm and the native arm differ and say why: the
+  search chose differently on an identical input (noise), the input
+  differed only in hidden information (a copy's identity, the draw order),
+  or the input differed in something the view shows (an adapter bug).
+  Then split the win gap by class. In our case 11% of the seeds carried
+  over half the gap, all in non-search classes.
+- **Hidden-only differences are not bugs.** When your rebuilt state differs
+  from the native one only in what the view hides, search from your
+  simulator's own prediction of that state rather than from the rebuild,
+  so the search starts where it would have started natively.
+- **Test fights in isolation.** Transplant a fight start onto the game host
+  (a non-referee host's `set_player`; send each card's saved properties),
+  rebuild its first view, and play the same start K times in each world.
+  Paired host-minus-native HP and deaths per act and room type, weighted by
+  how often each occurs in a run, say whether the gap is in fights at all.
+- **Test run decisions inside your own runs.** To check non-combat imports,
+  compare your rebuild with the native state at each run decision of a run
+  your adapter played itself, up to the first divergence. Driving the host
+  from the native agent's recorded actions instead looks easier, but your
+  adapter then never sees its own reward screens, so the odds and counters
+  it tracks from them go stale. Every such difference is the harness, not
+  the adapter.
+- **Size the run to the gap you want to see.** A paired run over 2,500
+  seeds has an SE of about 0.8 pp. Showing a gap below 1 pp needs about four
+  times as many seeds, or a test (the two above) that removes most of the
+  variance.

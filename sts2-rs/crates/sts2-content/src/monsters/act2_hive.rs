@@ -2103,14 +2103,18 @@ pub fn create_slumbering_beetle_ai() -> MonsterAi {
     // the wire shows a Stun icon the moment the beetle wakes (9 v28wr intent
     // events were the mirror still telegraphing Sleep). The stun turn still
     // deals 0 and applies no Strength. Bead `sts2-rs-7i736`.
+    // `must_perform_once`: C# `CreatureCmd.Stun`'s move sets
+    // `MustPerformOnceBeforeTransitioning`, so a wake after the beetle acted
+    // (end-of-turn Demise) keeps the stun through the turn-boundary roll.
     s.insert(
         "WAKE_UP_MOVE",
-        mv_eff(
-            "WAKE_UP_MOVE",
-            smallvec![Intent::Stun],
-            "ROLL_OUT_MOVE",
-            slumbering_beetle_wake_effect,
-        ),
+        MonsterState::Move(MoveState {
+            id: "WAKE_UP_MOVE",
+            effect: slumbering_beetle_wake_effect,
+            intents: smallvec![Intent::Stun],
+            follow_up: Some("ROLL_OUT_MOVE"),
+            must_perform_once: true,
+        }),
     );
     s.insert(
         "ROLL_OUT_MOVE",
@@ -6278,6 +6282,63 @@ mod tests {
                     .any(|p| p.id == u.0 && p.kind == PowerKind::Plating))),
             "Plating removal is deferred to the WAKE_UP_MOVE stun turn",
         );
+    }
+
+    /// C# `CreatureCmd.Stun` builds its move with
+    /// `MustPerformOnceBeforeTransitioning = true` (Creature.cs), so the roll
+    /// at the turn boundary keeps it until it is performed. A beetle that has
+    /// already snored this turn and is woken by end-of-turn damage (Demise)
+    /// must spend the next turn on the WakeUpMove stun, not roll straight on
+    /// to ROLL_OUT (parity Defect v0.114.0 whole run 3122, act2 combat@398:
+    /// Rust rolled out a turn early and kept Plating).
+    #[test]
+    fn slumbering_beetle_woken_after_acting_keeps_the_stun_through_the_roll() {
+        use sts2_core::damage::apply_damage;
+        use sts2_core::hooks::{CreatureRef, ValueProps};
+
+        let mut state = CombatState::default();
+        state.player.current_hp = 70;
+        state.player.max_hp = 70;
+        let _ = state.init_player_creature();
+        let uid = spawn_real_slumbering_beetle(&mut state);
+        if let Some(c) = state.creatures.iter_mut().find(|c| c.id == uid.0) {
+            c.block = 0;
+        }
+        if let Some(p) = state
+            .powers
+            .iter_mut()
+            .find(|p| p.kind == PowerKind::Slumber)
+        {
+            p.amount = 1;
+        }
+        // The beetle has snored this turn.
+        state
+            .creatures
+            .iter_mut()
+            .find(|c| c.id == uid.0)
+            .and_then(|c| c.ai.as_mut())
+            .expect("ai")
+            .on_move_performed();
+        // Unblocked end-of-turn damage wakes it into the stun.
+        apply_damage(
+            &mut state,
+            CreatureRef::Enemy(uid),
+            uid,
+            9,
+            ValueProps::UNPOWERED,
+            None,
+        );
+        assert_eq!(beetle_move(&state, uid), "WAKE_UP_MOVE");
+        let ai = state
+            .creatures
+            .iter_mut()
+            .find(|c| c.id == uid.0)
+            .and_then(|c| c.ai.as_mut())
+            .expect("ai");
+        // The roll that follows the turn end must not skip the stun.
+        assert_eq!(ai.roll_move_seeded(0).id, "WAKE_UP_MOVE");
+        ai.on_move_performed();
+        assert_eq!(ai.roll_move_seeded(0).id, "ROLL_OUT_MOVE");
     }
 
     /// **Plating shell absorbs → no damage-tick** (`sts2-rs-ybtmu`): mirrors

@@ -37,6 +37,18 @@ SCREENS = {
     "POTION_SWAP": "potion_swap",
 }
 SEEDS = ["INSTINCTSEED7", "INSTINCTSEED8", "INSTINCTSEED9", "INSTINCTSEED10"]
+#: The seed to walk first for a rare screen: the one the walk over ``SEEDS``
+#: ends on anyway, after whole runs that never show the screen (a CARD_GRANT
+#: test played three runs first, 240 to 340 s of its 600). No run of the
+#: Silent in ``SEEDS`` grants a card: that test walked all four for 590 s and
+#: skipped, so the Silent has a seed of its own.
+_SEED_FIRST: dict[str, str] = {"CARD_GRANT": "INSTINCTSEED10", "CARD_UPGRADE": "INSTINCTSEED8"}
+_SEED_FIRST_FOR: dict[tuple[str, str], str] = {("CARD_GRANT", "Silent"): "INSTINCTSEED12"}
+
+
+def _seeds(dt: str, character: str) -> list[str]:
+    first = [_SEED_FIRST_FOR.get((dt, character)), _SEED_FIRST.get(dt)]
+    return list(dict.fromkeys([*(s for s in first if s), *SEEDS]))
 
 
 @functools.cache
@@ -49,7 +61,7 @@ def _first_position(dt: str, character: str) -> dict[str, Any] | None:
     Each xdist worker that draws a parametrization pays for its own walk.
     """
     student = sts2_rs.E2eStudent(str(WEIGHTS))
-    for seed in SEEDS:
+    for seed in _seeds(dt, character):
         rm = _campaign_run(seed, character=character)
         driver = sts2_rs.E2eDriver(rm.seed)
         room = None
@@ -242,7 +254,7 @@ def test_screen_advice_sees_what_the_native_student_sees(
 ) -> None:
     pos = _first_position(dt, character)
     if pos is None:
-        pytest.skip(f"no {dt} position in {len(SEEDS)} campaign runs")
+        pytest.skip(f"no {dt} position in {len(_seeds(dt, character))} campaign runs")
     advisor = ri.InstinctAdvisor(WEIGHTS)
     advisor.last_room = pos["room"]
     advisor.last_screen = "rest_site" if dt == "SMITH" else "event"

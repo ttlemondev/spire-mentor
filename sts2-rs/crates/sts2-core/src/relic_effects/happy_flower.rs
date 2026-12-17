@@ -74,7 +74,11 @@ pub(crate) fn on_before_side_turn_start_happy_flower(
 /// drawn and before any `AfterPlayerTurnStart` listener. They are the only
 /// `AfterPlayerTurnStartEarly` listeners in v0.114.0. Their counters only move
 /// in `BeforeSideTurnStart`, so a counter on a multiple of the period here is
-/// C#'s `GrantEnergyThisTurn`.
+/// C#'s `GrantEnergyThisTurn`. That includes 0: the engine's own counters
+/// are at least 1 by now, but a board the mod captured at a turn-start draw
+/// pick carries C#'s wrapped `TurnsSeen` (`% Turns`, SimStateExtractor.cs
+/// `SettledCounters`), and 0 between `BeforeSideTurnStart` and this hook is
+/// exactly the grant turn (GH #2001).
 ///
 /// [decompiled C# omitted — see the cited path]
 pub fn grant_turn_start_energy_early(state: &mut CombatState) {
@@ -87,8 +91,8 @@ pub fn grant_turn_start_energy_early(state: &mut CombatState) {
         .iter()
         .filter(|r| !r.is_melted)
         .filter_map(|r| match r.kind {
-            crate::RelicKind::HappyFlower if r.counter > 0 && r.counter % 3 == 0 => Some(1),
-            crate::RelicKind::FakeHappyFlower if r.counter > 0 && r.counter % 5 == 0 => Some(1),
+            crate::RelicKind::HappyFlower if r.counter % 3 == 0 => Some(1),
+            crate::RelicKind::FakeHappyFlower if r.counter % 5 == 0 => Some(1),
             _ => None,
         })
         .collect();

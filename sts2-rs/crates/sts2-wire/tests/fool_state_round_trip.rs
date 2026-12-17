@@ -3,7 +3,7 @@
 //! survives a `state_to_dict` -> `state_from_dict` round trip.
 
 use smallvec::smallvec;
-use sts2_core::fool::{ArrowSlot, ArrowStatus, FoolState, MelodyTurn};
+use sts2_core::fool::{ArrowSlot, ArrowStatus, FoolState, MelodyStretch, MelodyTurn};
 use sts2_wire::emit::combat_state_to_value;
 use sts2_wire::state_from_json;
 
@@ -42,6 +42,18 @@ fn fool_state_round_trips() {
             melody_cards_finished: 2,
             started: [1, 2, 1],
             first_started_seq: [3, 4, 0],
+            stretch: MelodyStretch {
+                first_seq: [0, 7, 0],
+                complete_seq: 0,
+                end_seq: 0,
+            },
+            lost: smallvec![MelodyStretch {
+                first_seq: [3, 4, 5],
+                complete_seq: 5,
+                end_seq: 6,
+            }],
+            lullaby_paid: 1,
+            baton_paid: 3,
         },
         play_seq: 7,
         open_plays: smallvec![(7, card)],
@@ -54,6 +66,8 @@ fn fool_state_round_trips() {
         last_finished_seq: 6,
         lullaby_round: Some(round),
         attacked_card: Some(card),
+        show_off_source: Some(card),
+        show_off_command: 1,
     };
     st.player.fool = Some(Box::new(f.clone()));
     let back = state_from_json(&combat_state_to_value(&st).expect("emits")).expect("re-parses");

@@ -49,7 +49,7 @@ use std::time::{Duration, Instant};
 use clap::{Args, Parser, Subcommand};
 use rayon::prelude::*;
 
-use sts2_core::GameVersion;
+use sts2_core::{GameMode, GameVersion};
 use sts2_runai::arena::{
     character_token, parse_character, policy_label, run_cell, summarize, Act1Choice, ArenaRow,
     CellSpec, CombatBudgetKind, PolicyKind, Summary, DEFAULT_LIVELOCK_STALL_LIMIT,
@@ -65,6 +65,16 @@ use sts2_runai::rollout::{LabelHorizon, ProbeBudget};
 /// clap value-parser for `--game-version <build>` (GH #1359).
 fn parse_game_version(s: &str) -> Result<GameVersion, String> {
     s.parse::<GameVersion>().map_err(|e| e.to_string())
+}
+
+/// clap value-parser for `--game-mode <mode>` (GH #1346): `standard` | `dread`.
+/// Blitz is refused: its ascension is a level set and the PPO nets were never
+/// pointed at its map.
+fn parse_game_mode(s: &str) -> Result<GameMode, String> {
+    match GameMode::parse(s) {
+        Some(m @ (GameMode::Standard | GameMode::Dread)) => Ok(m),
+        _ => Err(format!("unknown game mode '{s}' (standard|dread)")),
+    }
 }
 
 /// clap value-parser for `--ablate <surface>` (E2 importance leg).
@@ -442,6 +452,12 @@ struct SweepArgs {
     #[arg(long, default_value_t = GameVersion::default(), value_parser = parse_game_version)]
     game_version: GameVersion,
 
+    /// The game mode (GH #1346): `standard` (default) | `dread`. Dread needs
+    /// `--game-version v0.113.0` or newer and runs every row at ascension 10,
+    /// overriding the panel and `--ascension`, as the game does.
+    #[arg(long, default_value_t = GameMode::Standard, value_parser = parse_game_mode)]
+    game_mode: GameMode,
+
     /// Debug override: non-boss sims (taints the frozen budget — recorded in the policy label).
     #[arg(long)]
     sims: Option<u32>,
@@ -550,6 +566,9 @@ struct OneCellArgs {
     /// `SweepArgs::game_version`).
     #[arg(long, default_value_t = GameVersion::default(), value_parser = parse_game_version)]
     game_version: GameVersion,
+    /// Game mode (threaded from the parent sweep — see `SweepArgs::game_mode`).
+    #[arg(long, default_value_t = GameMode::Standard, value_parser = parse_game_mode)]
+    game_mode: GameMode,
     #[arg(long)]
     sims: Option<u32>,
     #[arg(long)]
@@ -1103,6 +1122,7 @@ fn proxy_study(args: &ProxyStudyArgs) -> std::io::Result<()> {
             // a probe is ever re-run per act.
             act1: Act1Choice::Overgrowth,
             game_version: args.game_version,
+            game_mode: GameMode::Standard,
             audit: false,
             ablate: None,
         })
@@ -1182,6 +1202,7 @@ fn one_cell(args: &OneCellArgs) -> std::io::Result<()> {
         livelock_stall_limit: args.stall_limit,
         act1: args.act1,
         game_version: args.game_version,
+        game_mode: args.game_mode,
         audit: args.audit_log.is_some(),
         ablate: args.ablate,
     };
@@ -1218,7 +1239,12 @@ fn build_cells(args: &SweepArgs) -> std::io::Result<Vec<CellSpec>> {
             Ok(CellSpec {
                 seed: row.seed,
                 character,
-                ascension: args.ascension.unwrap_or(row.ascension),
+                // Dread is an ascension-10 run whatever the panel row says
+                // (`NDreadScreen.cs:584`); `with_game_mode` asserts it.
+                ascension: args
+                    .game_mode
+                    .forced_ascension()
+                    .unwrap_or(args.ascension.unwrap_or(row.ascension)),
                 policy: args.policy,
                 combat: args.combat,
                 sims_override: args.sims,
@@ -1227,6 +1253,7 @@ fn build_cells(args: &SweepArgs) -> std::io::Result<Vec<CellSpec>> {
                 livelock_stall_limit: args.stall_limit,
                 act1: args.act1,
                 game_version: args.game_version,
+                game_mode: args.game_mode,
                 audit: args.audit_log.is_some(),
                 ablate: args.ablate,
             })
@@ -1484,6 +1511,7 @@ fn label_campaign(args: &LabelCampaignArgs) -> std::io::Result<()> {
                 // corpus would silently blend two room distributions.
                 act1: Act1Choice::Overgrowth,
                 game_version: args.game_version,
+                game_mode: GameMode::Standard,
                 audit: true,
                 ablate: None,
             })
@@ -1766,6 +1794,9 @@ fn run_cell_in_child(
         // Same for the build: the child's default is v0.107.1.
         .arg("--game-version")
         .arg(cell.game_version.as_str())
+        // And the mode: the child's default is standard.
+        .arg("--game-mode")
+        .arg(cell.game_mode.as_str())
         .arg("--max-steps")
         .arg(cell.max_steps.to_string())
         .arg("--stall-limit")
@@ -1865,6 +1896,7 @@ fn failure_row(cell: &CellSpec, outcome: &str, bin: &str, wall_ms: u64) -> Arena
         ascension: cell.ascension,
         act1: cell.act1.resolved_token(cell.seed, cell.game_version),
         game_version: cell.game_version,
+        game_mode: cell.game_mode,
         policy: policy_label(cell),
         combat_budget: cell.combat.token().to_string(),
         outcome: outcome.to_string(),

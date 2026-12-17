@@ -157,6 +157,14 @@ pub(super) const TABLE: &[(&str, &str)] = &[
     ("no action taken at the graded decision", "被评判的决策处没有采取行动"),
     ("Instinct greedy", "直觉贪心选择"),
     (
+        "Instinct plays Dread as Ironclad only (not {name})",
+        "直觉只以铁甲战士玩恐惧模式（不是 {name}）",
+    ),
+    (
+        "Instinct does not play {mode} runs",
+        "直觉不玩{mode}模式",
+    ),
+    (
         "Instinct plays {character} on {build} only (this run is {run})",
         "直觉只在 {build} 上玩 {character}（本局是 {run}）",
     ),

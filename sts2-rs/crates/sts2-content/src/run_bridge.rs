@@ -532,11 +532,14 @@ pub fn enter_combat_from_roster_for_encounter(
         let Some(kind) = relic_id.to_relic_kind() else {
             continue;
         };
-        let counter = rs
-            .relic_counters
-            .get(&relic_id)
-            .copied()
-            .unwrap_or_else(|| kind.initial_counter());
+        // Winged Boots, Pael's Tooth and Pael's Wing keep their state in run
+        // fields: their counter is the number C# shows, copied in (GH #2004).
+        let counter = sts2_core::relic_status::run_carried_counter(rs, kind).unwrap_or_else(|| {
+            rs.relic_counters
+                .get(&relic_id)
+                .copied()
+                .unwrap_or_else(|| kind.initial_counter())
+        });
         let raw = u32::try_from(i + 1).expect("relic count fits in u32");
         relics.push(sts2_core::Relic {
             id: NonZeroU32::new(raw).expect("non-zero"),
@@ -723,6 +726,11 @@ pub fn exit_combat(rs: &mut RunState, combat: &CombatState) {
         let Some(kind) = relic_id.to_relic_kind() else {
             continue;
         };
+        // A run-carried relic's counter is a copy of run fields, not state
+        // of its own (GH #2004).
+        if sts2_core::relic_status::run_carried_counter(rs, kind).is_some() {
+            continue;
+        }
         if let Some(r) = combat.relics.iter().find(|r| r.kind == kind) {
             // Belt Buckle's counter is its `DexterityApplied` latch, which
             // C# `BeltBuckle.AfterCombatVictory` clears (both builds).
@@ -2134,6 +2142,64 @@ mod tests {
             Some(&4),
             "decremented counter flushed back to run"
         );
+    }
+
+    /// GH #2004: Winged Boots, Pael's Tooth and Pael's Wing enter the fight
+    /// with the number C# shows on them, so the combat wire (a fight read
+    /// without its run) shows their icon as C# does. The run fields stay the
+    /// state: nothing flows back into `relic_counters`.
+    #[test]
+    fn enter_combat_copies_run_carried_relic_counters() {
+        use sts2_core::relic_status::{combat_relic_display, RelicStatus};
+        use sts2_core::{RelicId, RelicKind};
+        let mut rs = fresh_run();
+        rs.relics.extend([
+            RelicId::WingedBoots,
+            RelicId::PaelsTooth,
+            RelicId::PaelsWing,
+        ]);
+        rs.winged_boots_off_path_used = 3;
+        let strike = crate::cards::v0111::card_pod_for(
+            sts2_core::cards::CardId::StrikeIronclad,
+            false,
+            sts2_core::GameVersion::V0_111_0,
+        )
+        .expect("strike");
+        rs.paels_tooth_stored = vec![strike, strike];
+        rs.pael_state.sacrificed_count = 3;
+        let state = enter_combat(&rs, select_first(act1_normal_pool()));
+        let relic = |kind| {
+            state
+                .relics
+                .iter()
+                .find(|r| r.kind == kind)
+                .expect("mirrored")
+        };
+        let boots = relic(RelicKind::WingedBoots);
+        assert_eq!(boots.counter, 0, "used up: 3 - TimesUsed");
+        assert_eq!(
+            combat_relic_display(&state, boots).status,
+            RelicStatus::Disabled
+        );
+        let tooth = relic(RelicKind::PaelsTooth);
+        assert_eq!(tooth.counter, 2, "the cards it holds");
+        assert_eq!(combat_relic_display(&state, tooth).counter, Some(2));
+        assert_eq!(
+            relic(RelicKind::PaelsWing).counter,
+            1,
+            "RewardsSacrificed % 2"
+        );
+        exit_combat(&mut rs, &state);
+        for id in [
+            RelicId::WingedBoots,
+            RelicId::PaelsTooth,
+            RelicId::PaelsWing,
+        ] {
+            assert!(
+                !rs.relic_counters.contains_key(&id),
+                "{id:?} not flushed back"
+            );
+        }
     }
 
     #[test]

@@ -32,8 +32,8 @@ use crate::contracts::{self as ct, ak, dt, Selection};
 use crate::env::{
     action_name, available, classify_surface, claws_auto_pick, combat_to_rm, current_event_name,
     ensure_engine_installed, fight_room, is_combat, mask_rejectable, merged_classes, observe,
-    round_of, schema, snapshot_of, take_run_action, CombatView, Decision, DecisionKind, OocView,
-    ENCODABLE, FILL_RUN_ACTIONS, MAX_RUN_STEPS,
+    round_of, schema, snapshot_of, take_run_action, turn_cap, CombatView, Decision, DecisionKind,
+    OocView, ENCODABLE, FILL_RUN_ACTIONS, MAX_RUN_STEPS,
 };
 use crate::intent_log::IntentLog;
 use crate::pyjson::{as_int, get, truthy};
@@ -79,6 +79,8 @@ pub struct Caps {
     pub fight_turns: i64,
     /// `max_fight_decisions`.
     pub fight_decisions: usize,
+    /// `max_turn_decisions`: then END_TURN is forced (GH #2167).
+    pub turn_decisions: usize,
     /// `max_run_decisions`.
     pub run_decisions: usize,
 }
@@ -89,6 +91,7 @@ impl Default for Caps {
             run_steps: MAX_RUN_STEPS,
             fight_turns: ct::MAX_FIGHT_TURNS,
             fight_decisions: ct::MAX_FIGHT_DECISIONS,
+            turn_decisions: ct::MAX_TURN_DECISIONS,
             run_decisions: ct::MAX_RUN_DECISIONS,
         }
     }
@@ -271,6 +274,9 @@ struct Fight {
     ilog: IntentLog,
     round: i64,
     rows: usize,
+    /// Stored rows in round `turn_round` ([`Caps::turn_decisions`]).
+    turn_round: i64,
+    turn_rows: usize,
 }
 
 /// The stored row awaiting its action: the decision itself (moved, not
@@ -779,6 +785,15 @@ impl TrainEnv {
                 continue;
             }
             self.check_caps(legal.len(), cc.members.len(), cc.dtype)?;
+            let f = self.fight.as_mut().expect("a fight is tracked");
+            let cap = self.spec.caps.turn_decisions;
+            if let Some(end) = turn_cap(&mut f.turn_round, &mut f.turn_rows, cap, rnd, &legal) {
+                // A legal infinite turn (GH #2167): end it, keep the fight.
+                bump(&mut self.counts, "forced/turn_cap", 1);
+                let a = combat_to_rm(end)?;
+                self.combat_apply(&a)?;
+                continue;
+            }
             let (seq, fight_rows) = {
                 let f = self.fight.as_ref().expect("a fight is tracked");
                 (f.seq, f.rows)
@@ -831,6 +846,7 @@ impl TrainEnv {
             let s = self.emit(d, true, false);
             if let Some(f) = self.fight.as_mut() {
                 f.rows += 1;
+                f.turn_rows += 1;
             }
             return Ok(Some(s));
         }
@@ -1156,6 +1172,8 @@ impl TrainEnv {
             ilog: IntentLog::new(),
             round: 0,
             rows: 0,
+            turn_round: 0,
+            turn_rows: 0,
         });
         self.fights += 1;
         bump(&mut self.counts, format!("fights/{room}"), 1);

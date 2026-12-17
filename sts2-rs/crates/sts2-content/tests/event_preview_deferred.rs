@@ -332,7 +332,7 @@ fn event_room(seed: i32) -> Option<RunManager> {
         .find_map(|a| {
             let mut probe = rm.clone();
             probe.take_action(a);
-            (probe.phase() == Phase::Event && probe.run_state.current_event.is_none())
+            (probe.phase() == Phase::Event && probe.run_state.current_event.is_some())
                 .then_some(probe)
         })
 }

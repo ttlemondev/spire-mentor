@@ -23,6 +23,7 @@ use crate::combat_mirror::{build_state, MirrorError, Mirrored};
 use crate::headless;
 use crate::i18n::tr;
 use crate::instinct::{combat_form, evaluate, Evaluated};
+use crate::instinct_search::{SearchOptions, SearchState};
 use crate::py::get;
 use crate::search::RecommendConfig;
 use crate::turn_plan::{first_step, same_move, PlanWalk, MAX_PLAN_STEPS};
@@ -207,6 +208,11 @@ fn relabel_dense_vegetation_wrigglers(fight: &mut CombatState) {
 /// As [`combat_fight`]; the student cannot read the position or its answer
 /// does not map onto the live hand ([`InstinctCombatError::Unavailable`]).
 /// `log` collects the info lines on the way.
+///
+/// With `search` (GH #2150), a decision the student hesitates at is searched
+/// first ([`crate::instinct_search`]) and the advice crowns the class the
+/// search took; a search that fails or runs out of time leaves the net's
+/// pick, with a log line.
 #[allow(clippy::too_many_arguments)]
 pub fn advise_combat(
     net: &E2eNet,
@@ -216,6 +222,7 @@ pub fn advise_combat(
     state: &Value,
     cfg: &RecommendConfig,
     mirror: Option<&mut AdvisorMirror>,
+    search: Option<(&SearchOptions, &mut SearchState)>,
     log: &mut Vec<String>,
 ) -> Result<InstinctCombat, InstinctCombatError> {
     let (fight, wire, remap) = combat_fight_remapped(state, cfg, mirror)?;
@@ -229,10 +236,62 @@ pub fn advise_combat(
         log.push(note);
     }
     let expect = ["COMBAT_TURN".to_string(), "COMBAT_CHOICE".to_string()];
-    let Evaluated { pick, estimate } =
+    let Evaluated { mut pick, estimate } =
         evaluate(net, driver, cache, rm, &expect).map_err(InstinctCombatError::Unavailable)?;
+    let searched = search.and_then(|(opts, st)| {
+        let room = match room_kind(state) {
+            RoomType::Elite => "elite",
+            RoomType::Boss => "boss",
+            _ => "monster",
+        };
+        let out = crate::instinct_search::guarded(|| {
+            crate::instinct_search::search_decision(
+                opts, st, net, driver, cache, rm, room, &pick, log,
+            )
+        });
+        match out {
+            Ok(found) => found,
+            Err(why) => {
+                log.push(format!("instinct: search left the net's pick ({why})"));
+                None
+            }
+        }
+    });
+    if let Some(s) = &searched {
+        pick.best = s.found.took;
+    }
     let mut advice = instinct_combat_advice(&pick, state, &wire, &targets)
         .map_err(InstinctCombatError::Unavailable)?;
+    if let Some(s) = &searched {
+        // The note names the search only while the crown is on the class it
+        // took: the unplayable veto can hand it to another.
+        let took = s.found.took;
+        // Its row's `pick_rank`: likelier classes, then equal ones before it.
+        let at = pick.probs[took];
+        let rank = pick
+            .probs
+            .iter()
+            .filter(|p| p.total_cmp(&at).is_gt())
+            .count()
+            + pick.probs[..took]
+                .iter()
+                .filter(|p| p.total_cmp(&at).is_eq())
+                .count();
+        let crowned = crate::py::list(&advice, "options")
+            .iter()
+            .find(|o| get(o, "is_best").as_bool() == Some(true))
+            .and_then(|o| get(o, "pick_rank").as_u64());
+        if crowned == Some(rank as u64) {
+            let plain = crate::instinct::note_for(&pick, pick.probs[took]);
+            let rest = advice["note"]
+                .as_str()
+                .and_then(|n| n.strip_prefix(plain.as_str()))
+                .unwrap_or_default()
+                .to_string();
+            advice["note"] = json!(format!("{}{rest}", s.note(&pick)));
+        }
+        advice["search"] = s.to_json();
+    }
     let best = get(&advice, "best").clone();
     // A drawing must never cost the advice.
     let mut plan_failed = None;

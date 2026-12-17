@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { ADVISOR_KEY, e2eAdvisable, e2eGameVersion, isE2eCharacter, isE2eScores, readAdvisorPref } from "./advisor";
+import { ADVISOR_KEY, e2eAdvisable, e2ePlaysMode, e2eGameVersion, isE2eCharacter, isE2eScores, readAdvisorPref } from "./advisor";
 import { bestAction } from "./hint";
 import { reasoningView } from "./searchPanel";
 import type { Score } from "./api";
@@ -21,17 +21,32 @@ describe("the e2e advisor", () => {
       expect(e2eAdvisable(true, c, "v0.111.0")).toBe(true);
     }
     expect(e2eAdvisable(false, "Ironclad", "v0.111.0")).toBe(false);
-    // The Fool has its own student, on v0.114.0 (GH #1535).
-    expect(e2eAdvisable(true, "Fool", "v0.114.0")).toBe(true);
+    // The Fool has its own student, on v0.115.0 (GH #1535, #2197).
+    expect(e2eAdvisable(true, "Fool", "v0.115.0")).toBe(true);
+    expect(e2eAdvisable(true, "Fool", "v0.114.0")).toBe(false);
     expect(e2eAdvisable(true, "Fool", "v0.113.0")).toBe(false);
     expect(e2eAdvisable(true, "Fool", "v0.111.0")).toBe(false);
     expect(e2eAdvisable(true, "Ironclad", "v0.113.0")).toBe(false);
     expect(isE2eCharacter("Fool")).toBe(true);
-    expect(e2eGameVersion("Fool")).toBe("v0.114.0");
+    expect(e2eGameVersion("Fool")).toBe("v0.115.0");
     expect(e2eGameVersion("Silent")).toBe("v0.111.0");
     expect(e2eAdvisable(true, "Ironclad", "v0.107.1")).toBe(false);
     expect(e2eAdvisable(true, "Ironclad", null)).toBe(false);
     expect(e2eAdvisable(true, "Ironclad", "v0.111.0", "csharp")).toBe(false);
+  });
+
+  it("in Dread is Ironclad's own student on v0.114.0, and nobody's in Blitz", () => {
+    expect(e2eGameVersion("Ironclad", "dread")).toBe("v0.114.0");
+    expect(e2eGameVersion("Ironclad", "standard")).toBe("v0.111.0");
+    expect(e2eAdvisable(true, "Ironclad", "v0.114.0", "rust", "dread")).toBe(true);
+    expect(e2eAdvisable(true, "Ironclad", "v0.113.0", "rust", "dread")).toBe(false);
+    expect(e2eAdvisable(true, "Ironclad", "v0.114.0", "rust", "standard")).toBe(false);
+    expect(e2eAdvisable(true, "Silent", "v0.114.0", "rust", "dread")).toBe(false);
+    expect(e2eAdvisable(true, "Fool", "v0.114.0", "rust", "dread")).toBe(false);
+    expect(e2ePlaysMode("Ironclad", "dread")).toBe(true);
+    expect(e2ePlaysMode("Silent", "dread")).toBe(false);
+    expect(e2ePlaysMode("Ironclad", "blitz")).toBe(false);
+    expect(e2ePlaysMode("Watcher")).toBe(false);
   });
 
   it("the preference defaults to Instinct (as the mod) and survives a reload", () => {

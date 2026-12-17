@@ -2432,17 +2432,43 @@ pub fn should_owner_death_trigger_fatal_after_doom_batch(
     })
 }
 
+/// v0.115.0 `ShowOffPower.CountsAsKill(target)`: a Minion's death counts,
+/// an Illusion's does not.
+///
+/// [decompiled C# omitted — see the cited path]
+#[must_use]
+pub fn show_off_counts_as_kill(state: &CombatState, target: CreatureUid) -> bool {
+    fatal_with_minion(state, target, |_| false, true)
+        && !crate::creature_by_id(&state.creatures, target.0).is_some_and(|c| {
+            c.powers.iter().any(|pu| {
+                state
+                    .powers
+                    .get_by_id(pu.0)
+                    .is_some_and(|p| p.kind == PowerKind::Illusion)
+            })
+        })
+}
+
 fn fatal_with(
     state: &CombatState,
     target: CreatureUid,
     dies_with_it: impl Fn(&crate::Creature) -> bool,
+) -> bool {
+    fatal_with_minion(state, target, dies_with_it, false)
+}
+
+fn fatal_with_minion(
+    state: &CombatState,
+    target: CreatureUid,
+    dies_with_it: impl Fn(&crate::Creature) -> bool,
+    minion_counts: bool,
 ) -> bool {
     let Some(creature) = state.creatures.iter().find(|c| c.id == target.0) else {
         return true;
     };
     creature.powers.iter().all(|pu| {
         state.powers.get_by_id(pu.0).is_none_or(|p| match p.kind {
-            PowerKind::Minion => false,
+            PowerKind::Minion => minion_counts,
             PowerKind::Reattach => all_other_segments_dead(state, target, &dies_with_it),
             _ => true,
         })
@@ -3296,6 +3322,17 @@ pub fn spawn_card_into_draw_pile_random(
     card: crate::cards::Card,
 ) -> CardUid {
     let added_by_player = !state.player.play.is_empty();
+    spawn_card_into_draw_pile_random_with_origin(state, card, added_by_player)
+}
+
+/// As [`spawn_card_into_draw_pile_random`], with an explicit
+/// `added_by_player` (C# `creator != null`) instead of the play-pile
+/// heuristic.
+pub fn spawn_card_into_draw_pile_random_with_origin(
+    state: &mut CombatState,
+    card: crate::cards::Card,
+    added_by_player: bool,
+) -> CardUid {
     let raw = u32::try_from(state.cards.len() + 1).expect("cards arena fits in u32");
     let uid = CardUid::new(raw).expect("non-zero uid");
     let mut card = card;
