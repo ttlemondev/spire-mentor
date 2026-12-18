@@ -174,7 +174,9 @@ pub fn quiet_logger() -> Logger {
 pub fn read_jsonl(path: &Path) -> std::io::Result<Vec<Value>> {
     let file = std::fs::File::open(path)?;
     let reader: Box<dyn std::io::BufRead> = if path.extension().is_some_and(|e| e == "gz") {
-        Box::new(std::io::BufReader::new(flate2::read::GzDecoder::new(file)))
+        Box::new(std::io::BufReader::new(flate2::read::MultiGzDecoder::new(
+            file,
+        )))
     } else {
         Box::new(std::io::BufReader::new(file))
     };

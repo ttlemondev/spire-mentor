@@ -17,8 +17,9 @@ them:
    ``post_effect`` was 60 of 188 power divergences on the v27wr sweep.
 2. **Hidden per-turn counters** (GH #370). ``card_plays_started_this_turn``,
    ``shivs_played_this_turn``, ``generated_cards_this_combat``,
-   ``stars_gained_this_turn``, ``vigor_latch_card``: none is emitted by
-   SpireMentor, so a rebuilt board reads them as 0 forever. Some are legality
+   ``stars_gained_this_turn``, ``vigor_latch_card``: SpireMentor emitted
+   none of them (it has sent ``shivs_played_this_turn`` since
+   spire-mentor#63), so a rebuilt board read them as 0 forever. Some are legality
    gates (``RingingPower.ShouldPlay`` / ``SlothPower.ShouldPlay``), so a stuck
    value changes which actions the search believes exist.
    ``transplant_hidden`` carries them; only a carried mirror has them to carry.

@@ -323,6 +323,18 @@ a co-op benchmark can flip.
   back to the mode it was attached from (Off / Coach / Hints); it does not
   start the configured `num_runs`. An attach from Autopilot stays in Autopilot.
 
+## Session recordings
+
+The advisor records every message the mod sends it to
+`%LOCALAPPDATA%\SpireMentor\logs\requests\requests-<UTC time>.jsonl` (GH
+#2214): each board with its combat log, each reported action, each screen
+request. It gzips earlier sessions at startup and keeps the newest 30. The
+files stay on the player's machine; nothing uploads them. With one, a
+developer can replay a live session through the advisor's mirror offline
+(`sts2-pycli/python/mod_host_drift.py replay <file>`) and see each board
+where the mirror drifted, instead of rebuilding the session from card text.
+`--no-record-requests` turns it off; `--record-requests DIR` moves it.
+
 ## Bug reports
 
 **Report a bug** (`Ctrl+Shift+B`, Panels ▾, `spirementor bugreport`;

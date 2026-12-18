@@ -474,6 +474,17 @@ class Program
             case "get_state":
                 return sim.GetState();
 
+            // GH #2211: the shipped mod (STS2_MOD_DLL) hosted: its bridge on
+            // a loopback port, its runtime mode, its timers; its board alone.
+            case "mod_board":
+                return sim.ModBoard();
+            case "mod_host":
+                return sim.ModHost(cmd.TryGetProperty("port", out var mp) ? mp.GetInt32() : 0);
+            case "mod_mode":
+                return sim.ModMode(cmd.TryGetProperty("mode", out var mm) ? mm.GetString() ?? "Off" : "Off");
+            case "mod_pump":
+                return sim.ModPump();
+
             // GH #1088 state-mutation trace (see StateTrace).
             case "trace":
             {

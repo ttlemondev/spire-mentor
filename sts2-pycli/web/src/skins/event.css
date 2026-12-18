@@ -335,8 +335,12 @@
 
 /* the game's engraved name plaque, bottom-left of the cave: small, pale,
    low-contrast stone lettering with the epithet under it — never tracked caps
-   floating over the middle of the frame. */
-.gs-neow-lockup {
+   floating over the middle of the frame. Scoped under `.gs-scene >` like
+   .gs-neow-scene: the shared `.gs-scene > * { position: relative }` has the
+   same specificity as a bare class and loads later, so it put the plaque in
+   the flow at the top of the frame, under the HUD, and pushed the options
+   73 px past the bottom edge. */
+.gs-scene > .gs-neow-lockup {
   position: absolute;
   left: 2.6%;
   bottom: 3.2%;

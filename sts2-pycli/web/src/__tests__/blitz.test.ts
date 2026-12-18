@@ -10,7 +10,9 @@ describe("blitz", () => {
   it("is only offered on the Rust engine at v0.113.0", () => {
     expect(BLITZ_GAME_VERSION).toBe("v0.113.0");
     expect(blitzUnavailableReason("rust", "v0.113.0")).toBeNull();
-    expect(blitzUnavailableReason("rust", "v0.111.0")).toBe("Blitz needs game build v0.113.0.");
+    expect(blitzUnavailableReason("rust", "v0.114.0")).toBeNull();
+    expect(blitzUnavailableReason("rust", "v0.115.0")).toBeNull();
+    expect(blitzUnavailableReason("rust", "v0.111.0")).toBe("Blitz needs game build v0.113.0 or later.");
     expect(blitzUnavailableReason("csharp", "v0.113.0")).toBe("Blitz needs the Rust engine.");
   });
 

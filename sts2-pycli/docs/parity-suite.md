@@ -320,6 +320,74 @@ Engine-free unit coverage in `tests/test_run_parity_sweep.py` (signature
 bucketing, cache key/namespace/hit-miss/format-invalidation, replay-only
 fail-closed, record→replay equivalence with a fake Rust backend).
 
+## 7b. The hosted-mod mirror sweep — `mod_host_drift.py` (GH #2213)
+
+The sweeps above compare the engine with the game. This one checks the
+**live advisor's mirror** against what the mod tells it, which is where the
+#62 report (78 desynced boards in one Silent session) came from. Nothing
+else caught it: the mod, the adapter and the engine each passed their own
+tests, and the disagreement showed only in a live game.
+
+`python/mod_host_drift.py` builds `SpireMentor.dll`
+(`spire-mentor-mod/tests/compile/build_mod.sh`, against `sts2_binaries/`)
+and loads it into the headless host (`STS2_MOD_DLL`,
+`src/Sts2Headless/ModInHost.cs`). There the mod runs its own advisor session:
+
+- `mod_host {port}` starts its BridgeServer on loopback, applies its
+  card-select capture patches and reports the host's build to it
+  (`ReleaseInfo`);
+- `mod_mode Advisor` switches it on through its own setter;
+- `mod_pump` runs the timers it connected to. While the mod is hosted, the
+  stubs queue `SceneTreeTimer` timeouts (`SceneTree.DeferConnectedTimeouts`)
+  instead of dropping them.
+
+The host answers card picks with its own selector, so no screen opens. For
+each pick it therefore does what the game's screen and UI path would: it
+describes the open pick to the mod's screen describer, so the mod sends its
+`card_select` request with its embedded board, and it raises
+`PlayerChoiceReceived` with the result kind the game syncs, so the mod logs
+its `player_choice` row.
+
+A seeded random driver plays each fight the way a person can (GH #2212):
+any copy of a card, any target, end turns and potions (Fire, Attack,
+Gambler's Brew, Liquid Memories, Touch of Insanity) at random moments, and
+multi-card picks in random click order. The human-style scenarios (`-h`)
+add copies that differ only by enchantment amount. Nothing answers the
+mod's advice while it plays, so no move follows the advice. Every message
+the mod sends is recorded in the `realgame_advisor --record-requests`
+format. The replay then
+feeds them to `AdvisorMirror` as the live advisor does: each board through
+`combat_wire` into `on_combat_board`, each `human_action` into
+`on_world_action`, and each in-combat `card_select` into
+`answer_card_select`.
+
+Each desync gets a kind: the pick it follows (`<entry>/<prompt>:<source>`,
+or `no_pick`) and the fields that diverged. `KNOWN_KINDS` maps the kinds
+an open issue covers to that issue; it is empty since #2224 and #2226 were
+fixed. Any other desync, an adapter error or an unanswered select fails the
+sweep.
+
+```bash
+python python/mod_host_drift.py sweep --seeds 8 --out logs/mod-host-drift   # corpora + report.json
+python python/mod_host_drift.py replay <recorded corpus>.jsonl ...           # a real session too
+```
+
+`tests/test_mod_host_drift.py` runs two sessions in the fast suite (the #62
+deck must have no desync at all, and an Ironclad pick deck), and the slow
+tier sweeps every character. It skips on a box without `sts2_binaries/`.
+The pre-#2216 mod fails it: three new desync kinds, and desyncs on the #62
+deck.
+
+Not modelled: frame timing (tfriedel/spire-mentor#65's race), and the
+screens the host has no node tree for (map, rewards, shop, events).
+Real sessions cover those: the shipped advisor records every live session
+to `<app data>/logs/requests/` (GH #2214; earlier ones gzipped, the newest
+30 kept), and `replay` reads a `.jsonl.gz` as is. A session that drifts
+becomes a fixture in `tests/fixtures/mod_host_drift/`, which
+`tests/test_mirror_recorded_sessions.py` replays without a game (two hosted
+sessions that drifted on #2224 and #2226 seed it).
+Recorded real sessions cover those (#2214).
+
 ## 8. Wheel/venv discipline (read before running anything)
 
 The harness imports `sts2_rs` from a venv whose `.so` must match the engine you

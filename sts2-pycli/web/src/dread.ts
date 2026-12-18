@@ -1,8 +1,9 @@
-/** Dread mode (GH #1346): an ascension-10 run on v0.113.0 with a per-act
+/** Dread mode (GH #1346): an ascension-10 run on v0.113.0 or later with a per-act
  *  dominion, one more Ascender's Bane on entering acts 2 and 3, and stronger
  *  bosses. Only the Rust engine builds one. */
 
 import { blitzUnavailableReason } from "./blitz";
+import { gameVersionAtLeast } from "./gameVersion";
 import { t } from "./i18n";
 
 /** The modes a run can be started in: Dread here, Blitz in `blitz.ts`
@@ -11,8 +12,7 @@ export type GameMode = "standard" | "dread" | "blitz";
 
 /** The first game build with Dread (Blitz arrived with it). */
 export const DREAD_GAME_VERSION = "v0.113.0";
-/** The builds a Dread run can be started on. */
-export const DREAD_GAME_VERSIONS: readonly string[] = [DREAD_GAME_VERSION, "v0.114.0"];
+
 
 /** The game's Dread screen always embarks at ascension 10. */
 export const DREAD_ASCENSION = 10;
@@ -21,8 +21,8 @@ export const DREAD_ASCENSION = 10;
  *  when it can. One short sentence, shown beside the disabled control. */
 export function dreadUnavailableReason(backend: string, gameVersion: string): string | null {
   if (backend !== "rust") return t("Dread needs the Rust engine.");
-  if (!DREAD_GAME_VERSIONS.includes(gameVersion)) {
-    return t("Dread needs game build {v}.", { v: DREAD_GAME_VERSIONS.join(" / ") });
+  if (!gameVersionAtLeast(gameVersion, DREAD_GAME_VERSION)) {
+    return t("Dread needs game build {v} or later.", { v: DREAD_GAME_VERSION });
   }
   return null;
 }

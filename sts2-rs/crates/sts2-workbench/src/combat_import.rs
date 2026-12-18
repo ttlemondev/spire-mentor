@@ -533,12 +533,19 @@ fn translate_card(
             spec.insert("base_block".into(), json!(b));
         }
     }
+    if c_id == "MAD_SCIENCE" {
+        if let Some(rider) = get(card, "tinker_time_rider").and_then(str_of) {
+            spec.insert("tinker_time_rider".into(), json!(rider));
+        }
+    }
     // Hand-only keyword flags: the static card properties, never the
     // dynamic `playable` (see `realgame_adapter._keywords_for_hand_card`).
     if hand {
         let mut flags: Vec<&str> = Vec::new();
         if truthy(card.get("retain")) {
             flags.push("retain");
+        } else if truthy(card.get("will_retain")) {
+            flags.push("retain_turn");
         }
         if truthy(card.get("ethereal")) {
             flags.push("ethereal");
@@ -1535,6 +1542,9 @@ pub fn combat_wire_from_bridge(
     if let Some(wuppy) = translate_wuppy(arr(board, "pets")) {
         player_out.insert("wuppy".into(), wuppy);
     }
+    if let Some(n) = int_of(player.get("shivs_played_this_turn")) {
+        player_out.insert("shivs_played_this_turn".into(), json!(n.max(0)));
+    }
     if let Some(cppt) = player
         .get("cards_played_this_turn")
         .and_then(Value::as_array)
@@ -1950,6 +1960,24 @@ mod tests {
             "FROST"
         );
         assert!(translate_orb(&json!({"id": "FIRE_ORB"}), "$").is_err());
+    }
+
+    #[test]
+    fn live_card_variants_and_per_turn_history_reach_the_wire() {
+        let board = json!({
+            "type":"combat_action","round":2,
+            "player":{"hp":50,"max_hp":70,"energy":2,"max_energy":3,"shivs_played_this_turn":2},
+            "hand":[{"id":"MAD_SCIENCE","type":"Attack","tinker_time_rider":"Sapping"},
+                    {"id":"DEFEND_SILENT","type":"Skill","will_retain":true},
+                    {"id":"SHIV","type":"Attack","retain":true,"will_retain":true}],
+            "enemies":[{"id":"NIBBIT","is_alive":true,"hp":20,"max_hp":30,"intents":[]}],
+            "run_state":{"character":"SILENT"}
+        });
+        let (wire, _) = combat_wire_from_bridge(&board, "Silent", 3).unwrap();
+        assert_eq!(wire["deck"]["hand"][0]["tinker_time_rider"], "Sapping");
+        assert_eq!(wire["deck"]["hand"][1]["flags"], json!(["retain_turn"]));
+        assert_eq!(wire["deck"]["hand"][2]["flags"], json!(["retain"]));
+        assert_eq!(wire["player"]["shivs_played_this_turn"], 2);
     }
 
     #[test]

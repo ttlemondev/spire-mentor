@@ -8,6 +8,8 @@ describe("dread", () => {
     expect(DREAD_GAME_VERSION).toBe("v0.113.0");
     expect(dreadUnavailableReason("rust", "v0.113.0")).toBeNull();
     expect(dreadUnavailableReason("rust", "v0.114.0")).toBeNull();
+    expect(dreadUnavailableReason("rust", "v0.115.0")).toBeNull();
+    expect(dreadUnavailableReason("rust", "v0.116.0")).toBeNull();
     expect(dreadUnavailableReason("rust", "v0.111.0")).toMatch(/v0\.113\.0/);
     expect(dreadUnavailableReason("rust", "v0.107.1")).toMatch(/v0\.113\.0/);
     expect(dreadUnavailableReason("csharp", "v0.113.0")).toMatch(/Rust engine/);

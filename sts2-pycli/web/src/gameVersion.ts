@@ -131,3 +131,14 @@ export function localizedPublicPath(
 export function gameVersionBody(v: string | null | undefined): { game_version?: string } {
   return v ? { game_version: v } : {};
 }
+
+/** Whether build `v` ("vMAJOR.MINOR.PATCH") is `min` or later. A string that
+ *  is no build is never. */
+export function gameVersionAtLeast(v: string, min: string): boolean {
+  const parse = (s: string) => /^v(\d+)\.(\d+)\.(\d+)$/.exec(s)?.slice(1).map(Number) ?? null;
+  const a = parse(v);
+  const b = parse(min);
+  if (!a || !b) return false;
+  for (let i = 0; i < 3; i++) if (a[i] !== b[i]) return a[i] > b[i];
+  return true;
+}

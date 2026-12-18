@@ -123,6 +123,31 @@ def test_every_test_board_gets_the_same_wire_from_rust_and_python() -> None:
     assert not failures, f"{len(failures)}/{len(boards)} boards differ:\n{_summarize(failures)}"
 
 
+def test_replay_keeps_card_effects_and_shiv_count() -> None:
+    board = {
+        "type": "combat_action",
+        "round": 2,
+        "player": {
+            "hp": 50,
+            "max_hp": 70,
+            "energy": 2,
+            "max_energy": 3,
+            "shivs_played_this_turn": 2,
+        },
+        "hand": [
+            {"id": "MAD_SCIENCE", "type": "Attack", "tinker_time_rider": "Sapping"},
+            {"id": "DEFEND_SILENT", "type": "Skill", "will_retain": True},
+        ],
+        "enemies": [{"id": "NIBBIT", "is_alive": True, "hp": 20, "max_hp": 30, "intents": []}],
+        "run_state": {"character": "SILENT"},
+    }
+    saved = to_headless_combat_play(board)
+    assert saved["player"]["shivs_played_this_turn"] == 2
+    assert saved["hand"][0]["tinker_time_rider"] == "Sapping"
+    assert saved["hand"][1]["will_retain"]
+    assert not _compare(board)
+
+
 def test_every_live_board_gets_the_same_wire_from_rust_and_python() -> None:
     n = 0
     failures: dict[str, list[str]] = {}

@@ -1074,14 +1074,13 @@ fn field_of_man_sized_holes_resist(state: &mut RunState) -> EventOutcome {
 }
 
 /// Base `EnchantmentModel.CanEnchant` (PerfectFit has no override): not
-/// Status/Curse, unenchanted, concrete cost (`cost >= 0` folds Unplayable /
-/// X-cost). Mirrors [`super::any_enchantable_deck_card`]'s per-card filter.
+/// Status/Curse, unenchanted, not Unplayable; an X-cost card passes. Mirrors [`super::any_enchantable_deck_card`]'s per-card filter.
 fn field_of_man_can_enchant(c: &sts2_core::cards::Card) -> bool {
     use sts2_core::cards::CardType;
     !matches!(c.card_type, CardType::Status | CardType::Curse)
         && !c.is_quest()
         && c.enchantments.is_empty()
-        && c.base_cost() >= 0
+        && (c.base_cost() >= 0 || c.is_x_cost())
 }
 
 fn field_of_man_sized_holes_enter(state: &mut RunState) -> EventOutcome {
@@ -2376,6 +2375,26 @@ mod tests {
             .enchantments
             .iter()
             .any(|(e, _)| e == EnchantmentId::PerfectFit)));
+    }
+
+    /// The base `CanEnchant` (PerfectFit has no override) accepts an X-cost
+    /// card, so a deck of nothing else still gets its Perfect Fit.
+    #[test]
+    fn field_of_man_sized_holes_enter_enchants_an_x_cost_card() {
+        use sts2_core::cards::{CardId, EnchantmentId};
+        let mut rs = RunState::new();
+        let whirlwind =
+            crate::cards::spec_index::card_pod_from_id(CardId::Whirlwind, false).unwrap();
+        assert!(whirlwind.is_x_cost());
+        rs.master_deck.push(whirlwind);
+        assert!((FIELD_OF_MAN_SIZED_HOLES.is_allowed)(&rs));
+        let _ = (FIELD_OF_MAN_SIZED_HOLES.options[1].handler)(&mut rs);
+        assert_eq!(
+            rs.master_deck[0]
+                .enchantments
+                .get(EnchantmentId::PerfectFit),
+            1
+        );
     }
 
     // ── JungleMazeAdventure ────────────────────────────────────────

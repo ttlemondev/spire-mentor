@@ -1167,7 +1167,7 @@ pub fn create_haunted_ship_ai() -> MonsterAi {
 /// `../sts2-wiki/decompiled/v0.103.2/MegaCrit.Sts2.Core.Models.Monsters/GasBomb.cs`).
 /// Bead `sts2-rs-f99e7`.
 ///
-/// LivingFog summons up to five per combat, so each is a clone of a
+/// LivingFog keeps summoning them all combat, so each is a clone of a
 /// per-thread prototype (`proto_ai`).
 pub fn create_gas_bomb_ai() -> MonsterAi {
     thread_local! {
@@ -1223,20 +1223,21 @@ fn living_fog_advanced_gas_effect(state: &mut CombatState, _owner: sts2_core::Cr
 
 /// Encounter slots available to LivingFog's spawns.
 ///
-/// `LivingFogNormal.Slots = ["bomb1".."bomb5", "livingFog"]` — five bomb
-/// slots, and they are never recycled, so it is five bombs per COMBAT rather
-/// than five at a time.
+/// `LivingFogNormal.Slots = ["bomb1".."bomb5", "livingFog"]`: five bomb
+/// slots, so five bombs AT A TIME, with no limit per combat.
 ///
-/// This is the documented exception to the shared slot model (GH #552), which
-/// treats a corpse's slot as free. `GetNextSlot` tests
-/// `combatState.Enemies.All(c => c.SlotName != s)` (`EncounterModel.cs:247`),
-/// and a dead GasBomb is still IN `Enemies`: `CreatureCmd`'s removal is
-/// guarded by `!monster.IsPerformingMove` (`CreatureCmd.cs:525-529`) and a
-/// bomb dies inside its own EXPLODE. Monsters the PLAYER kills (Two-Tailed
-/// Rats, Ovicopter eggs) are not performing a move, so they ARE removed and
-/// their slots do recycle — which is why those two use
-/// `CombatState::last_free_enemy_slot` and this does not.
-const LIVING_FOG_BOMB_SLOTS: usize = 5;
+/// A bomb's slot frees when it dies, whoever kills it. A bomb that dies inside
+/// its own EXPLODE is not removed by `CreatureCmd` (the removal there is
+/// guarded by `!monster.IsPerformingMove`, `CreatureCmd.cs:525-529`), but
+/// `MonsterModel.PerformMove` removes it as soon as the move is over:
+///
+/// [decompiled C# omitted — see the cited path]
+///
+/// (`MonsterModel.cs:593-597`.) The bombs act before the fog, so by the fog's
+/// next BLOAT the slot is free and `GetNextSlot` hands it out again. A real
+/// v0.111.1 game reached its 24th Gas Bomb in round 47 of one Living Fog
+/// fight. This used to count the dead bombs too and stop after five.
+const LIVING_FOG_BOMB_SLOTS: u8 = 5;
 
 /// BLOAT: spawn one `GasBomb` (C# `BloatAmount = 1`) running its own EXPLODE
 /// moveset, alongside the 5-damage attack.
@@ -1251,39 +1252,28 @@ const LIVING_FOG_BOMB_SLOTS: usize = 5;
 /// A1 corpora as 8 pure-permutation records, world `["GasBomb#0","LivingFog#0"]`
 /// vs mirror reversed with `$.encounter.roster` the only diverging path.
 ///
-/// Inserting at the OWNER's index rather than a hard-coded 0 is what makes
-/// this right for the second and later bombs too: each new bomb takes the
-/// next free bomb slot, which is still left of the fog but right of every
-/// bomb already placed — exactly where the owner sits once the earlier bombs
-/// are in front of it.
+/// The bomb takes `GetNextSlot`, the LOWEST free bomb slot
+/// (`EncounterModel.cs:240-244`, `FirstOrDefault`), and is inserted in slot
+/// order among the living: a bomb that recycles a low slot lands ahead of the
+/// bombs still standing in higher ones.
 ///
 /// C# spawns just before the attack (LivingFog.cs:86-102); `perform_intent`
 /// runs this effect_fn BEFORE the hit for LivingFog's BLOAT, so the bomb is
 /// already present for the hit's reactions (NecroMastery AoE).
 fn living_fog_bloat_effect(state: &mut CombatState, owner: sts2_core::CreatureUid) {
     // `GetNextSlot` returning "" makes `BloatMove` skip the spawn entirely
-    // (`LivingFog.cs:91-97`). Counts the dead, per the slot-retention note on
-    // `LIVING_FOG_BOMB_SLOTS`.
-    let bombs_placed = state
-        .enemy_uids
-        .iter()
-        .filter(|u| {
-            state
-                .creatures
-                .iter()
-                .find(|c| c.id == u.0)
-                .and_then(|c| c.species)
-                == Some(sts2_core::MonsterKind::GasBomb)
-        })
-        .count();
-    if bombs_placed >= LIVING_FOG_BOMB_SLOTS {
+    // (`LivingFog.cs:91-97`): all five bomb slots hold a living bomb.
+    let Some(slot) = state.first_free_enemy_slot(LIVING_FOG_BOMB_SLOTS) else {
         return;
-    }
-    let at = state
+    };
+    // Never behind the fog: every bomb slot sorts before "livingFog", also in
+    // a state whose fog carries no slot (an imported or hand-built combat).
+    let owner_at = state
         .enemy_uids
         .iter()
         .position(|&u| u == owner)
         .unwrap_or(state.enemy_uids.len());
+    let at = state.slot_insert_index(slot).min(owner_at);
     let uid = state.spawn_enemy_at_index(sts2_core::MonsterKind::GasBomb, at);
     // EXPLODE scales at A9+ like an encounter member's attack (GH #847).
     let ai = crate::monster_dispatch::build_spawned_ai(
@@ -1292,6 +1282,7 @@ fn living_fog_bloat_effect(state: &mut CombatState, owner: sts2_core::CreatureUi
         crate::monster_dispatch::MonsterSpawnArgs::None,
     );
     state.set_creature_ai(uid, ai);
+    state.set_enemy_slot(uid, slot);
 }
 
 /// `LivingFog` — ADVANCED_GAS (init) → BLOAT → SUPER_GAS_BLAST → BLOAT …
@@ -4291,10 +4282,8 @@ mod tests {
         );
     }
 
-    /// GH #366: bombs 2..5 keep landing between the earlier bombs and the fog,
-    /// and the 6th never spawns.
-    #[test]
-    fn living_fog_bloat_fills_five_slots_in_order_then_stops() {
+    /// A lone Living Fog in its encounter slot ("livingFog", index 5).
+    fn lone_living_fog() -> (CombatState, sts2_core::CreatureUid) {
         use sts2_core::{Creature, CreatureUid, IntentHistory, MonsterId, MonsterKind};
         let owner = CreatureUid::new(1).expect("nz");
         let mut state = CombatState::default();
@@ -4310,11 +4299,33 @@ mod tests {
             intent: None,
             intent_history: IntentHistory::default(),
             monster_id: MonsterId("LivingFog"),
-            ai: None,
+            ai: Some(create_living_fog_ai()),
         });
         state.enemy_uids.push(owner);
+        state.set_enemy_slot(owner, LIVING_FOG_BOMB_SLOTS);
+        (state, owner)
+    }
 
-        for expected in 1..=LIVING_FOG_BOMB_SLOTS {
+    fn gas_bombs(state: &CombatState) -> Vec<sts2_core::CreatureUid> {
+        state
+            .enemy_uids
+            .iter()
+            .copied()
+            .filter(|u| {
+                state
+                    .creatures
+                    .iter()
+                    .any(|c| c.id == u.0 && c.species == Some(sts2_core::MonsterKind::GasBomb))
+            })
+            .collect()
+    }
+
+    /// GH #366: bombs 2..5 keep landing between the earlier bombs and the fog,
+    /// and with five bombs alive the 6th BLOAT spawns nothing.
+    #[test]
+    fn living_fog_bloat_fills_five_slots_in_order_then_stops() {
+        let (mut state, owner) = lone_living_fog();
+        for expected in 1..=usize::from(LIVING_FOG_BOMB_SLOTS) {
             living_fog_bloat_effect(&mut state, owner);
             assert_eq!(
                 state.enemy_uids.len(),
@@ -4327,17 +4338,102 @@ mod tests {
                 "every bomb lands LEFT of the fog, so the fog stays last"
             );
         }
+        let slots: Vec<Option<u8>> = gas_bombs(&state)
+            .iter()
+            .map(|&u| state.enemy_slot(u))
+            .collect();
+        assert_eq!(slots, [Some(0), Some(1), Some(2), Some(3), Some(4)]);
 
         // Sixth bloat: `GetNextSlot` returns "" and `BloatMove` skips the
-        // spawn (LivingFog.cs:91-97). Slots are never recycled — C# only drops
-        // creatures from `_enemies` at combat teardown — so killing a bomb
-        // would not buy another one either.
+        // spawn (LivingFog.cs:91-97).
         living_fog_bloat_effect(&mut state, owner);
         assert_eq!(
             state.enemy_uids.len(),
-            LIVING_FOG_BOMB_SLOTS + 1,
+            usize::from(LIVING_FOG_BOMB_SLOTS) + 1,
             "the 6th bloat finds no free slot and spawns nothing"
         );
+    }
+
+    /// A dead bomb frees its slot (`MonsterModel.PerformMove` removes it after
+    /// its EXPLODE, MonsterModel.cs:593-597), so the fog keeps summoning: five
+    /// bombs at a time, not five per combat. The newcomer takes the lowest free
+    /// slot and so acts before the bombs in higher ones.
+    #[test]
+    fn living_fog_bloat_reuses_the_slot_of_a_dead_bomb() {
+        let (mut state, owner) = lone_living_fog();
+        for _ in 0..LIVING_FOG_BOMB_SLOTS {
+            living_fog_bloat_effect(&mut state, owner);
+        }
+        let first = gas_bombs(&state);
+        for dead in [first[0], first[2]] {
+            let c = state
+                .creatures
+                .iter_mut()
+                .find(|c| c.id == dead.0)
+                .expect("bomb");
+            c.current_hp = 0;
+        }
+
+        living_fog_bloat_effect(&mut state, owner);
+        let bombs = gas_bombs(&state);
+        assert_eq!(bombs.len(), 6, "a 6th bomb this combat");
+        let newcomer = *bombs.iter().find(|u| !first.contains(u)).expect("new bomb");
+        assert_eq!(state.enemy_slot(newcomer), Some(0), "lowest free slot");
+        let index_of =
+            |state: &CombatState, u| state.enemy_uids.iter().position(|&e| e == u).expect("uid");
+        assert!(
+            index_of(&state, newcomer) < index_of(&state, first[1]),
+            "the slot-0 bomb acts before the bomb in slot 1"
+        );
+
+        living_fog_bloat_effect(&mut state, owner);
+        let bombs = gas_bombs(&state);
+        let second = *bombs
+            .iter()
+            .find(|u| !first.contains(u) && **u != newcomer)
+            .expect("7th bomb");
+        assert_eq!(state.enemy_slot(second), Some(2));
+        assert!(index_of(&state, first[1]) < index_of(&state, second));
+        assert!(index_of(&state, second) < index_of(&state, first[3]));
+        assert_eq!(state.enemy_uids.last(), Some(&owner));
+
+        // Five alive again: full.
+        living_fog_bloat_effect(&mut state, owner);
+        assert_eq!(gas_bombs(&state).len(), 7);
+    }
+
+    /// The whole fight: BLOAT comes every other turn and each bomb explodes
+    /// on the turn after it spawned, so the fog is never short of a slot and
+    /// has summoned far more than five bombs after 30 rounds.
+    #[test]
+    fn living_fog_keeps_summoning_bombs_all_combat() {
+        let (mut state, owner) = lone_living_fog();
+        state.player.current_hp = 100_000;
+        state.player.max_hp = 100_000;
+        state.phase = sts2_core::CombatPhase::PlayerPlayPhase;
+        state.side = sts2_core::Side::Player;
+        for _ in 0..30 {
+            let _ = sts2_core::apply(&mut state, sts2_core::Action::EndTurn);
+            let living: Vec<_> = state
+                .enemy_uids
+                .iter()
+                .copied()
+                .filter(|u| {
+                    state
+                        .creatures
+                        .iter()
+                        .any(|c| c.id == u.0 && c.current_hp > 0)
+                })
+                .collect();
+            assert_eq!(living.last(), Some(&owner), "the fog acts last");
+            assert!(living.len() <= usize::from(LIVING_FOG_BOMB_SLOTS) + 1);
+        }
+        let bombs = state
+            .creatures
+            .iter()
+            .filter(|c| c.species == Some(sts2_core::MonsterKind::GasBomb))
+            .count();
+        assert!(bombs >= 12, "{bombs} bombs in 30 rounds");
     }
 
     #[test]

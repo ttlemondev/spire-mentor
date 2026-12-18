@@ -48,9 +48,15 @@ struct Args {
     /// Workbench-schema run logs; empty disables.
     #[arg(long)]
     workbench_logs: Option<String>,
-    /// Append every raw message from the mod to DIR/requests-<time>.jsonl.
+    /// Append every raw message from the mod to DIR/requests-<time>.jsonl
+    /// (default: `requests/` beside the log dir; earlier sessions are
+    /// gzipped, the newest 30 kept). Replay one with `mod_host_drift.py
+    /// replay` (GH #2214).
     #[arg(long, default_value = "")]
     record_requests: String,
+    /// Do not record the mod's messages.
+    #[arg(long)]
+    no_record_requests: bool,
     /// Instinct's .e2ew weights (default: data/e2e/ under the data root).
     #[arg(long, default_value = "")]
     instinct_weights: String,
@@ -410,14 +416,34 @@ fn serve(args: &Args, root: &std::path::Path, log: &sts2_advisor::serve::Logger)
             &format!("advisor log unavailable ({}): {e}", log_dir.display()),
         ),
     }
-    if !args.record_requests.is_empty() {
-        match RequestRecorder::new(std::path::Path::new(&args.record_requests)) {
+    if !args.no_record_requests {
+        let dir = if args.record_requests.is_empty() {
+            log_dir
+                .parent()
+                .map_or_else(|| log_dir.clone(), std::path::Path::to_path_buf)
+                .join("requests")
+        } else {
+            PathBuf::from(&args.record_requests)
+        };
+        match RequestRecorder::new(&dir) {
             Ok(r) => {
                 log(
                     LogLevel::Info,
                     "realgame_advisor",
                     &format!("recording raw requests to {}", r.path.display()),
                 );
+                let current = r.path.clone();
+                let tidy_log = log.clone();
+                std::thread::spawn(move || {
+                    let kept = sts2_advisor::serve::RECORDED_SESSIONS_KEPT;
+                    if let Err(e) = RequestRecorder::tidy(&dir, &current, kept) {
+                        tidy_log(
+                            LogLevel::Warning,
+                            "realgame_advisor",
+                            &format!("request recorder tidy: {e}"),
+                        );
+                    }
+                });
                 advisor.recorder = Some(r);
             }
             Err(e) => log(

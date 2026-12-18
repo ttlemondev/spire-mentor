@@ -26,6 +26,7 @@ using System.Text.RegularExpressions;
 using MegaCrit.Sts2.Core.Combat;
 using MegaCrit.Sts2.Core.Combat.History;
 using MegaCrit.Sts2.Core.Combat.History.Entries;
+using MegaCrit.Sts2.Core.Entities.Cards;
 using MegaCrit.Sts2.Core.Entities.Creatures;
 using MegaCrit.Sts2.Core.Helpers;
 using MegaCrit.Sts2.Core.ValueProps;
@@ -372,6 +373,32 @@ internal static class SimCombatLog
             }
             return CombatManager.Instance.History.Entries.OfType<CardGeneratedEntry>()
                 .Count(e => e.Creator != null && e.Creator.Creature == creature);
+        }
+        catch (Exception)
+        {
+            return 0;
+        }
+    }
+
+    /// <summary>
+    /// The owner's Shivs finished this turn, counted as C# PhantomBladesPower
+    /// counts them (`PhantomBladesPower.cs:65`: `CardPlaysFinished` this turn,
+    /// tagged `CardTag.Shiv`). It gives only the turn's first Shiv its bonus,
+    /// so a rebuilt board without the count pays it again. On the board as
+    /// `shivs_played_this_turn`. 0 on any error.
+    /// </summary>
+    internal static int ShivsPlayedThisTurn(CombatState? combatState, Creature? creature)
+    {
+        try
+        {
+            if (combatState == null || creature == null || CombatManager.Instance == null)
+            {
+                return 0;
+            }
+            return CombatManager.Instance.History.CardPlaysFinished
+                .Count(f => f.HappenedThisTurn(combatState)
+                    && f.CardPlay?.Card?.Owner?.Creature == creature
+                    && f.CardPlay.Card.Tags.Contains(CardTag.Shiv));
         }
         catch (Exception)
         {

@@ -484,6 +484,8 @@ public static class SimStateExtractor
         {
             Logger.Log($"[SimStateExtractor] Error reading enchantment for {SafeCardId(card)}: {ex.Message}");
         }
+        if (card is MegaCrit.Sts2.Core.Models.Cards.MadScience science)
+            data["tinker_time_rider"] = science.TinkerTimeRider.ToString();
         if (enchantment != null)
         {
             data["enchantment"] = SafeString(() => enchantment.Id.Entry);

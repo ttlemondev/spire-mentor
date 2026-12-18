@@ -2344,11 +2344,11 @@ fn unrest_site_rest(state: &mut RunState) -> EventOutcome {
 }
 
 fn unrest_site_kill(state: &mut RunState) -> EventOutcome {
+    // C# Kill opens with `CreatureCmd.LoseMaxHp(MaxHpLoss)` (UnrestSite.cs:54):
+    // max HP floors at 1, a player at 8 max HP or less dies of it, and the
+    // max-HP-change listeners hear about it.
     let lost = UNREST_SITE_KILL_MAX_HP_LOSS;
-    state.max_hp = state.max_hp.saturating_sub(lost);
-    if state.current_hp > state.max_hp {
-        state.current_hp = state.max_hp;
-    }
+    state.lose_max_hp(lost);
     // C# Kill: `RelicCmd.Obtain(RelicFactory.PullNextRelicFromFront(
     // owner))` — DIRECT obtain, no reward screen. The rarity is
     // `RollRarity(PlayerRng.Rewards)` (one float: <0.5 Common,
@@ -4312,6 +4312,17 @@ mod tests {
             rs.current_hp, 52,
             "current_hp clamps to the reduced max (> comparison, not == / <)"
         );
+    }
+
+    /// UnrestSite.cs:54 is a plain `CreatureCmd.LoseMaxHp(8)`: max HP floors
+    /// at 1 and a player with 8 or less max HP dies of it.
+    #[test]
+    fn unrest_site_kill_at_8_max_hp_is_lethal_and_leaves_1_max_hp() {
+        let mut rs = fresh_state();
+        rs.max_hp = 8;
+        rs.current_hp = 5;
+        let _ = unrest_site_kill(&mut rs);
+        assert_eq!((rs.max_hp, rs.current_hp), (1, 0));
     }
 
     /// Kills `wellspring_bathe` `pending_deck_removals += 1` → `-=` / `*=`

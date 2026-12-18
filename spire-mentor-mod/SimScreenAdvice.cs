@@ -2596,6 +2596,12 @@ internal static class SimScreenAdvice
             // so the advisor is asked as before.
             state["selected_count"] = selected;
         }
+        else if (selected > 0 && selected < minSelect)
+        {
+            // Selection is mandatory until the minimum is met. Older advisors
+            // treat selected_count as permission to confirm, so keep it absent.
+            state["partial_count"] = selected;
+        }
         SimStateExtractor.ApplyEnvelope(state, runState, me);
 
         return new SimScreenDecision

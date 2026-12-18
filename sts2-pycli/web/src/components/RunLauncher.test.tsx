@@ -201,7 +201,7 @@ describe("RunLauncher", () => {
   it("disables Dread with a short reason on another build or engine", () => {
     const first = renderLauncher({ onGameMode: vi.fn(), gameVersions: DREAD_BUILDS, gameVersion: "v0.111.0" });
     expect(screen.getByRole("radio", { name: "Dread" })).toBeDisabled();
-    expect(screen.getByTestId("dread-note")).toHaveTextContent("Dread needs game build v0.113.0 / v0.114.0.");
+    expect(screen.getByTestId("dread-note")).toHaveTextContent("Dread needs game build v0.113.0 or later.");
     first.unmount();
     // A remembered Dread pick does not apply where Dread cannot run.
     renderLauncher({
@@ -279,7 +279,7 @@ describe("RunLauncher", () => {
   it("disables Blitz with a short reason on another build or engine", () => {
     const first = renderLauncher(blitzProps({ gameVersion: "v0.111.0" }));
     expect(screen.getByRole("radio", { name: "Blitz" })).toBeDisabled();
-    expect(screen.getByTestId("blitz-note")).toHaveTextContent("Blitz needs game build v0.113.0.");
+    expect(screen.getByTestId("blitz-note")).toHaveTextContent("Blitz needs game build v0.113.0 or later.");
     first.unmount();
     // A remembered Blitz pick does not apply where Blitz cannot run.
     renderLauncher(blitzProps({ gameMode: "blitz", backend: "csharp", ascension: 7, blitzAscension: 2 }));

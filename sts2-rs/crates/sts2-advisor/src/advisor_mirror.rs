@@ -324,6 +324,222 @@ fn state_dict(state: &CombatState) -> Result<Value, String> {
     sts2_wire::emit::combat_state_to_value(state).map_err(|e| e.to_string())
 }
 
+// A bridge id can have a different registry spelling, e.g. INFINITE_BLADES_CARD.
+fn combat_identity(card: &Value) -> Identity {
+    let (id, upgraded) = identity(card);
+    let engine_id = sts2_workbench::combat_import::registry_card_id(&id, "$.card.id").unwrap_or(id);
+    (engine_id, upgraded)
+}
+
+// In-combat pickers have no separate human_action. Use the actual input
+// recorded by SimCombatLog; the card's tail, RNG, powers and damage still run
+// normally.
+fn completed_selection(state: &CombatState, board: &Value, wire: &Value) -> Option<Vec<usize>> {
+    if get(board, "player_count").as_u64().unwrap_or(1) > 1 {
+        return None;
+    }
+    let choice = sts2_wire::emit::pending_choice(state)?;
+    let options = list(&choice, "cards");
+    let mut events = list(board, "combat_log")
+        .iter()
+        .filter(|e| get(e, "kind") == "player_choice");
+    let event = events.next()?;
+    if events.next().is_some() {
+        return None;
+    }
+    // A pick of nothing (Gambler's Brew keeping its hand, Attack Potion's
+    // skip) logs an empty row; the choice still has to close.
+    let picked = match get(event, "choice_type").as_str() {
+        Some("CombatCard") => list(event, "cards"),
+        Some("Index") => list(event, "indexes"),
+        _ => &[],
+    };
+    if picked.is_empty() {
+        let skippable =
+            get(&choice, "min_select").as_u64() == Some(0) || truthy(get(&choice, "can_skip"));
+        return skippable.then(Vec::new);
+    }
+    if get(event, "choice_type") == "CombatCard" {
+        return picked_cards(state, &choice, options, picked, wire);
+    }
+    match get(&choice, "kind").as_str()? {
+        "add_generated_free_to_hand" | "add_generated_to_hand"
+            if get(event, "choice_type") == "Index" =>
+        {
+            let [idx] = list(event, "indexes") else {
+                return None;
+            };
+            let index = usize::try_from(idx.as_u64()?).ok()?;
+            let offered = list(event, "offered");
+            if offered.is_empty() {
+                // The mod's row names the slot only (GH #2212: Attack
+                // Potion). The mirror generated its own options; take the
+                // one the world's board shows, the logged slot on a tie.
+                let order = std::iter::once(index)
+                    .chain((0..options.len()).filter(|&i| i != index))
+                    .filter(|&i| i < options.len())
+                    .map(|i| vec![i])
+                    .collect();
+                return best_selection(state, wire, order);
+            }
+            if offered.len() != options.len()
+                || index >= options.len()
+                || !offered
+                    .iter()
+                    .map(combat_identity)
+                    .eq(options.iter().map(identity))
+            {
+                return None;
+            }
+            Some(vec![index])
+        }
+        _ => None,
+    }
+}
+
+/// The deck key of the pile `locate_card` names.
+fn pile_key(pile: &str) -> Option<&'static str> {
+    Some(match pile {
+        "hand" => "hand",
+        "draw" => "draw_pile",
+        "discard" => "discard_pile",
+        "exhaust" => "exhaust_pile",
+        _ => return None,
+    })
+}
+
+/// The option slots a `CombatCard` pick row names (GH #2226).
+///
+/// The row names each picked card by id, upgrade and enchantment amount,
+/// never by slot. With one candidate per card the pick is that slot. With
+/// identical copies on offer, which copy the world took decides the pile
+/// order that follows (GH #2224), so each candidate selection is played on a
+/// clone and the one whose piles match the world's board wins.
+fn picked_cards(
+    state: &CombatState,
+    choice: &Value,
+    options: &[Value],
+    chosen: &[Value],
+    wire: &Value,
+) -> Option<Vec<usize>> {
+    const MAX_CANDIDATES: usize = 256;
+    let n = chosen.len();
+    let min = get(choice, "min_select").as_u64()?;
+    let max = get(choice, "max_select").as_u64()?;
+    let count = u64::try_from(n).ok()?;
+    if n == 0 || count < min || count > max || n > options.len() {
+        return None;
+    }
+    let old = state_dict(state).ok()?;
+    // Each option's card as the piles show it (with its enchantment amount).
+    let cards: Vec<Value> = options
+        .iter()
+        .map(|o| {
+            let located = pile_key(get(o, "pile").as_str().unwrap_or(""))
+                .zip(get(o, "index").as_u64())
+                .and_then(|(key, i)| list(get(&old, "deck"), key).get(usize::try_from(i).ok()?));
+            located.cloned().unwrap_or_else(|| o.clone())
+        })
+        .collect();
+    let wanted: Vec<Vec<usize>> = chosen
+        .iter()
+        .map(|card| {
+            let id = combat_identity(card);
+            let amount = as_int(get(card, "enchantment_amount"));
+            (0..cards.len())
+                .filter(|&i| {
+                    identity(&cards[i]) == id
+                        && amount.is_none_or(|a| {
+                            as_int(get(&cards[i], "enchantment_amount")).unwrap_or(0) == a
+                        })
+                })
+                .collect()
+        })
+        .collect();
+    // Every assignment of distinct slots, in pick order: copies that differ
+    // only in what the row does not name (a cost Touch of Insanity zeroed)
+    // land in the piles in the order they were picked. Past the cap the
+    // candidates found so far are scored.
+    let mut selections: Vec<Vec<usize>> = Vec::new();
+    let mut stack: Vec<Vec<usize>> = vec![Vec::new()];
+    while let Some(partial) = stack.pop() {
+        if partial.len() == n {
+            selections.push(partial);
+            if selections.len() >= MAX_CANDIDATES {
+                break;
+            }
+            continue;
+        }
+        for &slot in wanted[partial.len()].iter().rev() {
+            if !partial.contains(&slot) {
+                let mut next = partial.clone();
+                next.push(slot);
+                stack.push(next);
+            }
+        }
+    }
+    best_selection(state, wire, selections)
+}
+
+/// Whether a pick of `n` cards leaves a multi-pick choice open for more:
+/// the engine accumulates a partial pick (Gambler's Brew's any number) and
+/// re-opens the same choice, where the world resolved it in one shot
+/// (`CombatMirror::advance_through_choice` finalizes the same way).
+fn pick_needs_finalizing(open_before: &Value, open_after: Option<&Value>, n: usize) -> bool {
+    let max = match get(open_before, "max_select") {
+        Value::Null => 1,
+        v => py::int_of(v),
+    };
+    open_after.is_some() && max > 1 && i64::try_from(n).unwrap_or(i64::MAX) < max
+}
+
+/// Of candidate selections for the open choice, the first whose result
+/// matches the world's board on the most observables (the reconcile's).
+fn best_selection(
+    state: &CombatState,
+    wire: &Value,
+    mut selections: Vec<Vec<usize>>,
+) -> Option<Vec<usize>> {
+    if selections.len() <= 1 {
+        return selections.pop();
+    }
+    // Score by the observables the reconcile compares, so a copy that
+    // differs only in cost (Touch of Insanity) counts too. The world is
+    // round-tripped first, as the reconcile does: the raw wire speaks the
+    // producer's dialect (`SHARP` for the engine's `Sharp`, null potion
+    // slots), which would differ under every candidate alike.
+    let world_state = crate::combat_mirror::build_state(wire).ok()?.state;
+    let world = crate::mirror::observables(&state_dict(&world_state).ok()?);
+    let score = |selection: &Vec<usize>| -> usize {
+        let mut probe = state.clone();
+        let action = json!({"action": "choose", "selection": selection});
+        if apply_step(&mut probe, &action).is_err() {
+            return 0;
+        }
+        if let Some(open) = sts2_wire::emit::pending_choice(state) {
+            let after = sts2_wire::emit::pending_choice(&probe);
+            if pick_needs_finalizing(&open, after.as_ref(), selection.len())
+                && apply_step(&mut probe, &json!({"action": "choose", "selection": []})).is_err()
+            {
+                return 0;
+            }
+        }
+        let Ok(after) = state_dict(&probe) else {
+            return 0;
+        };
+        let o = crate::mirror::observables(&after);
+        o.iter().filter(|(k, v)| world.get(*k) == Some(*v)).count()
+    };
+    let mut best: Option<(usize, Vec<usize>)> = None;
+    for selection in selections {
+        let s = score(&selection);
+        if best.as_ref().is_none_or(|(b, _)| s > *b) {
+            best = Some((s, selection));
+        }
+    }
+    best.map(|(_, selection)| selection)
+}
+
 /// A failed mirror call as the Python wrapper raised it.
 fn mirror_exc(label: &str, e: &MirrorError) -> String {
     match e {
@@ -540,6 +756,33 @@ impl AdvisorMirror {
             self.generation += 1;
         }
         self.catch_up_turns(wire);
+        if let Some(picks) = self
+            .live_state()
+            .and_then(|s| completed_selection(s, state, wire))
+        {
+            let open = self.live_state().and_then(sts2_wire::emit::pending_choice);
+            let n = picks.len();
+            let action = json!({"action":"choose", "selection":picks});
+            if let Some(m) = self.live() {
+                let mut res = m.advance(&action);
+                let after = m
+                    .mirrored()
+                    .and_then(|x| sts2_wire::emit::pending_choice(&x.state));
+                if res.is_ok()
+                    && open
+                        .as_ref()
+                        .is_some_and(|o| pick_needs_finalizing(o, after.as_ref(), n))
+                {
+                    res = m.advance(&json!({"action": "choose", "selection": []}));
+                }
+                if let Err(e) = res {
+                    self.say(
+                        Level::Warning,
+                        format!("advisor could not finish selection: {e}"),
+                    );
+                }
+            }
+        }
         let teammates = {
             let n = get(state, "player_count");
             let n = if truthy(n) { py::int_of(n) } else { 1 };
@@ -770,10 +1013,13 @@ impl AdvisorMirror {
         if self.expect_stale_report(&want) {
             return;
         }
-        let Some(idx) = hand.iter().position(|c| {
-            let id = c.get("id").map_or_else(String::new, py::str_of);
-            id.to_uppercase() == want.0 && truthy(get(c, "upgraded")) == want.1
-        }) else {
+        let engine_id = combat_identity(card);
+        let matches = |c: &Value| identity(c) == engine_id;
+        let reported = get(msg, "card_index")
+            .as_u64()
+            .and_then(|n| usize::try_from(n).ok())
+            .filter(|&n| hand.get(n).is_some_and(matches));
+        let Some(idx) = reported.or_else(|| hand.iter().position(matches)) else {
             self.drop_fight(&format!("{} not in the mirror's hand to follow", want.0));
             self.bump("unfollowable", 1);
             return;
@@ -1414,6 +1660,39 @@ impl AdvisorMirror {
         picked_set_answer(cards, &picks, &head, line.as_deref())
     }
 
+    /// The next pick of a mandatory multi-pick hand select after the first
+    /// (`partial_count` picks made, possibly off-plan): the planned set less
+    /// what the player took, mapped onto the remaining cards. `None` when no
+    /// plan from the same source and offer is held.
+    fn partial_pick_answer(&self, state: &Value, cards: &[Value]) -> Option<Value> {
+        if get(state, "screen") != "NPlayerHand" {
+            return None;
+        }
+        let taken = get(state, "partial_count").as_u64().filter(|&v| v > 0)?;
+        let held = self.picks.as_ref()?;
+        let source = upper_name(get(state, "source_model"));
+        if (!source.is_empty() && held.source != source)
+            || held.offer.len() != cards.len() + usize::try_from(taken).ok()?
+        {
+            return None;
+        }
+        let mut offer = held.offer.clone();
+        for card in cards {
+            let idx = offer.iter().position(|id| *id == identity(card))?;
+            offer.remove(idx);
+        }
+        let mut plan = held.plan.clone();
+        for used in offer {
+            if let Some(idx) = plan.iter().position(|p| *p == used) {
+                plan.remove(idx);
+            }
+        }
+        let idx = cards
+            .iter()
+            .position(|c| Some(&identity(c)) == plan.first())?;
+        Some(picked_set_answer(cards, &[idx as i64], &held.head, None))
+    }
+
     /// `answer_card_select`: an IN-COMBAT `card_select` answered by the
     /// combat MCTS (or `picker`) on a fork of the carried fight re-parked on
     /// the world's choice, or `None` (counted as a decline).
@@ -1433,6 +1712,12 @@ impl AdvisorMirror {
             return None;
         }
         let cards = list(state, "cards").to_vec();
+        // The player may have picked a different first discard. The screen
+        // now holds only the remaining cards, not the full engine offer.
+        // Without a usable plan, fall through to the answer as before.
+        if let Some(answer) = self.partial_pick_answer(state, &cards) {
+            return Some(answer);
+        }
         if selected_count(state) > 0 {
             if let Some(r) = self.next_remembered_pick(get(state, "source_model"), &cards) {
                 return Some(self.remembered_pick_answer(state, r));
@@ -1745,6 +2030,340 @@ mod tests {
         assert_eq!(m.stats()["replays_attempted"], 0);
     }
 
+    /// GH #2226 / #2224: a world fight where `card` (in the opening hand)
+    /// is played and its pick takes the LAST offered copy of each of
+    /// `picks`, followed by the mirror from the logged `player_choice` row.
+    /// Returns the mirror's stats after the next board.
+    fn follow_pick(character: &str, deck: &[&str], card: &str, picks: &[&str]) -> Value {
+        let deck: Vec<String> = deck.iter().map(|s| (*s).to_owned()).collect();
+        let (mut world, seed) = (1..200)
+            .find_map(|seed| {
+                let s = sts2_wire::scenario::build_scenario_state_for_version(
+                    sts2_core::GameVersion::V0_111_0,
+                    seed,
+                    character,
+                    &deck,
+                    70,
+                    80,
+                    &[],
+                    &[],
+                    "SHRINKER_BEETLE_WEAK",
+                    0,
+                    None,
+                    None,
+                )
+                .expect("builds");
+                let hand =
+                    sts2_wire::emit::combat_state_to_value(&s).unwrap()["deck"]["hand"].clone();
+                hand.as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|c| c["id"] == card)
+                    .then_some((s, seed))
+            })
+            .expect("a seed with the card in the opening hand");
+        let wire = sts2_wire::emit::combat_state_to_value(&world).unwrap();
+        let mut m = AdvisorMirror::new(true, false);
+        assert!(
+            m.on_combat_board(&wire, &json!({"act": 1, "floor": 3})),
+            "seed {seed}"
+        );
+        let slot = wire["deck"]["hand"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .position(|c| c["id"] == card)
+            .unwrap();
+        let play = json!({"action": "play", "card_index": slot, "target_index": null});
+        assert_eq!(apply_step(&mut world, &play), Ok("pending_choice"));
+        m.on_world_action(&play_msg(card, Value::Null));
+        let choice = sts2_wire::emit::pending_choice(&world).unwrap();
+        let options = choice["cards"].as_array().unwrap();
+        let mut selection: Vec<usize> = Vec::new();
+        for id in picks {
+            let i = (0..options.len())
+                .rev()
+                .find(|i| options[*i]["id"] == *id && !selection.contains(i))
+                .unwrap_or_else(|| panic!("{id} is offered"));
+            selection.push(i);
+        }
+        assert_ne!(
+            apply_step(
+                &mut world,
+                &json!({"action": "choose", "selection": selection})
+            ),
+            Ok("pending_choice")
+        );
+        let cards: Vec<Value> = picks
+            .iter()
+            .map(|id| json!({"id": id, "upgraded": false, "enchantment_amount": 0}))
+            .collect();
+        let board = json!({"act": 1, "floor": 3, "combat_log": [{
+            "kind": "player_choice", "choice_type": "CombatCard", "cards": cards,
+        }]});
+        let after = sts2_wire::emit::combat_state_to_value(&world).unwrap();
+        assert!(m.on_combat_board(&after, &board));
+        assert_in_step(&m, &world);
+        m.stats()
+    }
+
+    fn assert_followed(stats: &Value) {
+        assert_eq!(stats["desyncs"], 0, "{stats}");
+        assert_eq!(stats["seeds"], 1, "the mirror was not reseeded: {stats}");
+    }
+
+    /// GH #2212: a world fight where potion slot 0 (`potion`) is drunk and
+    /// its choice answered with `selection` (`None`: the last offered copy
+    /// of each of `picks`), followed by the mirror from `row`, the mod's
+    /// `player_choice` row. Returns the mirror's stats after the next board.
+    fn follow_potion_pick(
+        character: &str,
+        deck: &[&str],
+        potion: &str,
+        picks: &[&str],
+        selection: Option<Vec<usize>>,
+        row: Value,
+    ) -> Value {
+        let deck: Vec<String> = deck.iter().map(|s| (*s).to_owned()).collect();
+        let mut world = sts2_wire::scenario::build_scenario_state_for_version(
+            sts2_core::GameVersion::V0_111_0,
+            5,
+            character,
+            &deck,
+            70,
+            80,
+            &[],
+            &[potion.to_owned()],
+            "SHRINKER_BEETLE_WEAK",
+            0,
+            None,
+            None,
+        )
+        .expect("builds");
+        let wire = sts2_wire::emit::combat_state_to_value(&world).unwrap();
+        let mut m = AdvisorMirror::new(true, false);
+        assert!(m.on_combat_board(&wire, &json!({"act": 1, "floor": 3})));
+        let drink = json!({"action": "drink_potion", "slot": 0, "target_index": null});
+        assert_eq!(apply_step(&mut world, &drink), Ok("pending_choice"));
+        m.on_world_action(&json!({
+            "decision_type": "combat_action", "action": "card_play",
+            "detail": "PotionUsedEntry", "card": null,
+            "potion": {"id": potion}, "target_index": null,
+        }));
+        let choice = sts2_wire::emit::pending_choice(&world).unwrap();
+        let options = choice["cards"].as_array().unwrap();
+        let selection = selection.unwrap_or_else(|| {
+            let mut sel: Vec<usize> = Vec::new();
+            for id in picks {
+                let i = (0..options.len())
+                    .rev()
+                    .find(|i| options[*i]["id"] == *id && !sel.contains(i))
+                    .unwrap_or_else(|| panic!("{id} is offered"));
+                sel.push(i);
+            }
+            sel
+        });
+        let n = selection.len();
+        apply_step(
+            &mut world,
+            &json!({"action": "choose", "selection": selection}),
+        )
+        .unwrap();
+        if sts2_wire::emit::pending_choice(&world).is_some() && n > 0 {
+            // A partial multi-pick: the world confirms what it picked.
+            apply_step(&mut world, &json!({"action": "choose", "selection": []})).unwrap();
+        }
+        assert!(
+            sts2_wire::emit::pending_choice(&world).is_none(),
+            "the world's pick closed"
+        );
+        let board = json!({"act": 1, "floor": 3, "combat_log": [row]});
+        let after = sts2_wire::emit::combat_state_to_value(&world).unwrap();
+        assert!(m.on_combat_board(&after, &board));
+        assert_in_step(&m, &world);
+        // And it stays in step through the turn's end.
+        let end = json!({"action": "end_turn"});
+        apply_step(&mut world, &end).unwrap();
+        m.on_world_action(&json!({"decision_type": "combat_action", "action": "end_turn"}));
+        let next = sts2_wire::emit::combat_state_to_value(&world).unwrap();
+        assert!(m.on_combat_board(&next, &json!({"act": 1, "floor": 3})));
+        assert_in_step(&m, &world);
+        m.stats()
+    }
+
+    /// The mirror holds no open choice and agrees with the world on every
+    /// observable the reconcile compares.
+    fn assert_in_step(m: &AdvisorMirror, world: &CombatState) {
+        let live = m.live_state().expect("a fight");
+        assert!(
+            sts2_wire::emit::pending_choice(live).is_none(),
+            "the mirror still holds the choice"
+        );
+        let ours = crate::mirror::observables(&state_dict(live).unwrap());
+        let theirs = crate::mirror::observables(&state_dict(world).unwrap());
+        let differ: Vec<&String> = ours
+            .iter()
+            .filter(|(k, v)| theirs.get(*k) != Some(*v))
+            .map(|(k, _)| k)
+            .collect();
+        assert!(differ.is_empty(), "the mirror differs on {differ:?}");
+    }
+
+    fn card_row(ids: &[&str]) -> Value {
+        let cards: Vec<Value> = ids
+            .iter()
+            .map(|id| json!({"id": id, "upgraded": false, "enchantment_amount": 0}))
+            .collect();
+        json!({"kind": "player_choice", "choice_type": "CombatCard", "cards": cards})
+    }
+
+    fn index_row(indexes: &[usize]) -> Value {
+        json!({"kind": "player_choice", "choice_type": "Index", "indexes": indexes, "cards": []})
+    }
+
+    const SILENT_HAND: [&str; 5] = [
+        "STRIKE_SILENT",
+        "DEFEND_SILENT",
+        "STRIKE_SILENT",
+        "STRIKE_SILENT",
+        "DEFEND_SILENT",
+    ];
+
+    #[test]
+    fn touch_of_insanity_zeroes_the_copy_the_world_took() {
+        // The row names the card, not the copy; only the cost shows which.
+        assert_followed(&follow_potion_pick(
+            "Silent",
+            &SILENT_HAND,
+            "TOUCH_OF_INSANITY",
+            &["STRIKE_SILENT"],
+            None,
+            card_row(&["STRIKE_SILENT"]),
+        ));
+    }
+
+    #[test]
+    fn a_generated_pick_without_the_offered_list_is_followed() {
+        // The mod's Index row carries no `offered` (Attack Potion).
+        assert_followed(&follow_potion_pick(
+            "Silent",
+            &SILENT_HAND,
+            "ATTACK_POTION",
+            &[],
+            Some(vec![2]),
+            index_row(&[2]),
+        ));
+    }
+
+    #[test]
+    fn a_skipped_generated_pick_closes_the_choice() {
+        assert_followed(&follow_potion_pick(
+            "Silent",
+            &SILENT_HAND,
+            "ATTACK_POTION",
+            &[],
+            Some(vec![]),
+            index_row(&[]),
+        ));
+    }
+
+    #[test]
+    fn a_partial_any_number_pick_is_finalized() {
+        // Gambler's Brew takes any number; one card is a partial pick the
+        // engine would hold open for more.
+        assert_followed(&follow_potion_pick(
+            "Silent",
+            &SILENT_HAND,
+            "GAMBLERS_BREW",
+            &["STRIKE_SILENT"],
+            None,
+            card_row(&["STRIKE_SILENT"]),
+        ));
+    }
+
+    #[test]
+    fn an_empty_any_number_pick_is_followed() {
+        assert_followed(&follow_potion_pick(
+            "Silent",
+            &SILENT_HAND,
+            "GAMBLERS_BREW",
+            &[],
+            Some(vec![]),
+            card_row(&[]),
+        ));
+    }
+
+    #[test]
+    fn a_hand_exhaust_pick_is_followed() {
+        let mut deck = vec!["BURNING_PACT"];
+        deck.extend(["STRIKE_IRONCLAD", "DEFEND_IRONCLAD"].repeat(2));
+        assert_followed(&follow_pick(
+            "Ironclad",
+            &deck,
+            "BURNING_PACT",
+            &["STRIKE_IRONCLAD"],
+        ));
+    }
+
+    #[test]
+    fn a_hand_upgrade_pick_is_followed() {
+        let mut deck = vec!["ARMAMENTS"];
+        deck.extend(["STRIKE_IRONCLAD", "DEFEND_IRONCLAD"].repeat(2));
+        assert_followed(&follow_pick(
+            "Ironclad",
+            &deck,
+            "ARMAMENTS",
+            &["STRIKE_IRONCLAD"],
+        ));
+    }
+
+    #[test]
+    fn a_draw_pile_pick_is_followed() {
+        let mut deck = vec!["SEANCE"];
+        deck.extend(["STRIKE_NECROBINDER", "DEFEND_NECROBINDER"].repeat(5));
+        assert_followed(&follow_pick(
+            "Necrobinder",
+            &deck,
+            "SEANCE",
+            &["DEFEND_NECROBINDER"],
+        ));
+    }
+
+    #[test]
+    fn a_multi_card_discard_takes_the_copies_the_world_took() {
+        let mut deck = vec!["HIDDEN_DAGGERS"];
+        deck.extend([
+            "STRIKE_SILENT",
+            "DEFEND_SILENT",
+            "STRIKE_SILENT",
+            "DEFEND_SILENT",
+        ]);
+        assert_followed(&follow_pick(
+            "Silent",
+            &deck,
+            "HIDDEN_DAGGERS",
+            &["STRIKE_SILENT", "DEFEND_SILENT"],
+        ));
+    }
+
+    #[test]
+    fn a_discard_of_one_of_several_copies_keeps_the_hand_order() {
+        // GH #2224: the mirror used to discard the first copy.
+        let deck = [
+            "SURVIVOR",
+            "STRIKE_SILENT",
+            "DEFEND_SILENT",
+            "STRIKE_SILENT",
+            "DEFEND_SILENT",
+        ];
+        assert_followed(&follow_pick(
+            "Silent",
+            &deck,
+            "SURVIVOR",
+            &["STRIKE_SILENT"],
+        ));
+    }
+
     /// GH #1918: a killing play reports `target_index: null`; the advice's
     /// target backfills it and the mirror keeps the fight.
     fn rats_mirror(deck: &[&str]) -> (AdvisorMirror, Value) {
@@ -1875,6 +2494,51 @@ mod tests {
         );
         let single = json!({"max_select": 1, "prompt_key": "TO_EXHAUST"});
         assert_eq!(set_line(&single, &labels, &[2]), None);
+    }
+
+    #[test]
+    fn an_off_plan_first_discard_does_not_reopen_the_full_hand() {
+        let mut m = AdvisorMirror::new(true, false);
+        let original = vec![
+            json!({"id":"STRIKE_SILENT"}),
+            json!({"id":"DEFEND_SILENT"}),
+            json!({"id":"SURVIVOR"}),
+        ];
+        m.remember_picks(&json!("PREPARED"), &original, &[1, 2]);
+        let screen = json!({"screen":"NPlayerHand", "cards":&original[1..],
+            "source_model":"PREPARED", "partial_count":1, "combat":{}});
+        let result = m
+            .answer_card_select(
+                &screen,
+                Some(&RecommendConfig::default()),
+                None,
+                None,
+                None,
+                &mut |_, _, _, _, _| panic!("must not re-open the full choice"),
+            )
+            .unwrap();
+        assert_eq!(result["best"]["index"], 0);
+        assert_eq!(result["best"]["action"], "choose");
+    }
+
+    /// A partial pick with no plan held answers as before the plan existed:
+    /// it falls through to the normal path instead of returning early.
+    #[test]
+    fn a_partial_pick_without_a_plan_falls_through() {
+        let mut m = AdvisorMirror::new(true, false);
+        let screen = json!({"screen":"NPlayerHand",
+            "cards":[{"id":"DEFEND_SILENT"},{"id":"SURVIVOR"}],
+            "source_model":"PREPARED", "partial_count":1, "combat":{}});
+        let result = m.answer_card_select(
+            &screen,
+            Some(&RecommendConfig::default()),
+            None,
+            None,
+            None,
+            &mut |_, _, _, _, _| panic!("no live mirror to search"),
+        );
+        assert!(result.is_none());
+        assert_eq!(m.declines.get("no live mirror at the screen"), Some(&1));
     }
 
     /// GH #1770: pick 2 of a planned set keeps who planned it, says which

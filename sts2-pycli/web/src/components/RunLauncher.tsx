@@ -72,7 +72,7 @@ export default function RunLauncher({
   onGameVersion?: (v: string) => void;
   gameVersions?: string[];
   /** GH #1346, #1347: the remembered mode pick. Dread (which locks the
-   *  ascension at 10) and Blitz apply only on the Rust engine at v0.113.0;
+   *  ascension at 10) and Blitz apply only on the Rust engine at v0.113.0 or later;
    *  the control shows when the server has that build. */
   gameMode?: GameMode;
   onGameMode?: (m: GameMode) => void;

@@ -1133,11 +1133,10 @@ def _translate_card(raw: dict[str, Any], path: str, *, hand: bool = False) -> di
     if isinstance(card_type, str) and card_type:
         spec["type"] = card_type
 
-    # MadScience's rider (Curious / Improvement / Expertise). No producer emits
-    # this yet — the SpireMentor mod still has to put its public `TinkerTimeRider`
-    # `[SavedProperty]` on the bridge Card object (the remaining half of
-    # GH #353) — but forwarding it now means that lands as a mod-only change,
-    # with `TinkerTimeRider::from_wire_name` already accepting the enum names.
+    # MadScience's rider (Sapping / Curious / Improvement / ...), the public
+    # `TinkerTimeRider` `[SavedProperty]` by enum name. The headless host and
+    # the SpireMentor mod both send it (the mod since spire-mentor#63);
+    # `TinkerTimeRider::from_wire_name` parses it. Older snapshots omit it.
     rider = raw.get("tinker_time_rider")
     if isinstance(rider, str) and rider:
         spec["tinker_time_rider"] = rider
@@ -1668,6 +1667,9 @@ def translate(
             if k is not None:
                 buckets[k] = max(0, buckets[k] - 1)
         player["cards_played_this_turn"] = buckets
+    shivs = player_raw.get("shivs_played_this_turn")
+    if isinstance(shivs, int):
+        player["shivs_played_this_turn"] = max(0, shivs)
     # ChainsOfBinding's once-per-turn Bound gate (Queen fight): optional
     # bool the bridge computes from combat history; absent (older mod /
     # headless builds) => engine default false.

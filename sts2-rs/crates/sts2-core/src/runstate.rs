@@ -3974,10 +3974,12 @@ impl RunState {
     /// through [`crate::run_effects::dispatch_after_max_hp_changed`].
     ///
     /// This is **NOT** `gain_max_hp(-amount)`. C# `CreatureCmd.LoseMaxHp`
-    /// (`MegaCrit.Sts2.Core.Commands/CreatureCmd.cs:600-617`) computes
+    /// (`MegaCrit.Sts2.Core.Commands/CreatureCmd.cs:867-884`) computes
     /// `new_max = max_hp - amount` and only *damages* current HP — by
     /// `current_hp - new_max` — when `new_max < current_hp` (a clamp-down);
-    /// otherwise current HP is left untouched. `gain_max_hp` instead moves
+    /// otherwise current HP is left untouched. Max HP floors at 1, but the
+    /// damage is taken against the unfloored value, so a loss of the whole
+    /// max HP is lethal. `gain_max_hp` instead moves
     /// current HP by the full (negative) delta unconditionally, which
     /// over-subtracts whenever current HP already fit under the new max
     /// (e.g. A2 WearyTraveler's 80% start, where `current < max`). That
@@ -3991,8 +3993,22 @@ impl RunState {
             return;
         }
         let old_max = self.max_hp;
+        // The new max is NOT clamped for the damage: C# damages by
+        // `CurrentHp - newMaxHp` and only then calls
+        // `SetMaxHp(Math.Max(1, newMaxHp))` (CreatureCmd.cs:876-883, every
+        // build), so losing the whole max HP kills instead of leaving 1 HP.
+        // That damage is ordinary `CreatureCmd.Damage` (Unblockable |
+        // Unpowered): Tungsten Rod takes its point off and a death goes
+        // through the Fairy / Lizard Tail, whose heal reads the max HP the
+        // player still has. `lose_hp` does all of that and broadcasts the
+        // HP change itself.
+        let new_max = self.max_hp.saturating_sub(amount);
+        if new_max < self.current_hp {
+            let _ = self.lose_hp(self.current_hp - new_max);
+        }
+        // `SetMaxHpInternal` clamps current HP silently (Creature.cs:494-502).
         let old_current = self.current_hp;
-        self.max_hp = (self.max_hp - amount).max(1);
+        self.max_hp = new_max.max(1);
         if self.current_hp > self.max_hp {
             self.current_hp = self.max_hp;
         }
@@ -9099,13 +9115,54 @@ mod tests {
         assert_eq!(rs.max_hp, 68);
         assert_eq!(rs.current_hp, 68);
 
-        // max floors at 1.
+        // max floors at 1, but the player does not survive at 1 HP: C#
+        // damages by `CurrentHp - newMaxHp` with the new max UNCLAMPED
+        // (CreatureCmd.cs:876-883), so a loss of the whole max HP kills.
         let mut rs = RunState::new();
         rs.max_hp = 10;
         rs.current_hp = 10;
         rs.lose_max_hp(50);
         assert_eq!(rs.max_hp, 1);
-        assert_eq!(rs.current_hp, 1);
+        assert_eq!(rs.current_hp, 0, "losing every max HP is lethal");
+
+        let mut rs = RunState::new();
+        rs.max_hp = 10;
+        rs.current_hp = 4;
+        rs.lose_max_hp(10);
+        assert_eq!((rs.max_hp, rs.current_hp), (1, 0));
+    }
+
+    /// The HP a max-HP loss takes is ordinary damage (`CreatureCmd.Damage`,
+    /// CreatureCmd.cs:880-883), so it goes through death prevention and
+    /// Tungsten Rod like any other out-of-combat hit, before `SetMaxHp`
+    /// clamps current HP to the new max.
+    #[test]
+    fn lose_max_hp_damage_takes_the_normal_damage_path() {
+        // A Fairy heals 30% of the max HP the player still has when they die
+        // (10 -> 3); the clamp to the new max of 1 follows.
+        let mut rs = RunState::new();
+        rs.max_hp = 10;
+        rs.current_hp = 10;
+        rs.potions.push(crate::potions::PotionKind::FairyInABottle);
+        rs.lose_max_hp(10);
+        assert_eq!((rs.max_hp, rs.current_hp), (1, 1));
+        assert!(rs.potions.is_empty(), "the Fairy was used");
+
+        // Tungsten Rod takes 1 off the 10 damage, so the player lives.
+        let mut rs = RunState::new();
+        rs.max_hp = 10;
+        rs.current_hp = 10;
+        rs.relics.push(crate::RelicId::TungstenRod);
+        rs.lose_max_hp(10);
+        assert_eq!((rs.max_hp, rs.current_hp), (1, 1));
+
+        // And with the Rod a survivable loss still ends at the new max.
+        let mut rs = RunState::new();
+        rs.max_hp = 80;
+        rs.current_hp = 80;
+        rs.relics.push(crate::RelicId::TungstenRod);
+        rs.lose_max_hp(12);
+        assert_eq!((rs.max_hp, rs.current_hp), (68, 68));
     }
 
     /// `RunState::heal(amount)` clamps `current_hp` to `max_hp` and

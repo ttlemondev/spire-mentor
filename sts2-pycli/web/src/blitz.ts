@@ -1,13 +1,14 @@
-/** Blitz mode (GH #1347): a v0.113.0 run of three short acts. Each act is a
+/** Blitz mode (GH #1347): a run of three short acts (v0.113.0 or later). Each act is a
  *  fixed line of eight rooms with no map to choose from (Ancient, two fights,
  *  the merchant, an elite, a chest, a rest site, the boss), Neow hands out
  *  three of ten cards, rooms pay no gold, the merchant gives three free
  *  wares and the chest holds two relics. Only the Rust engine builds one. */
 
 import { ASCENSION_LEVELS, type AscensionLevel } from "./ascension";
+import { gameVersionAtLeast } from "./gameVersion";
 import { getLang, t, tn } from "./i18n";
 
-/** The one game build with Blitz. */
+/** The first game build with Blitz; every later one has it too. */
 export const BLITZ_GAME_VERSION = "v0.113.0";
 
 /** The top of the Blitz ladder (`AscensionManager.maxAscensionAllowedBlitz`). */
@@ -43,7 +44,9 @@ export function blitzModifiers(level: number): AscensionLevel[] {
  *  when it can. One short sentence, shown beside the disabled control. */
 export function blitzUnavailableReason(backend: string, gameVersion: string): string | null {
   if (backend !== "rust") return t("Blitz needs the Rust engine.");
-  if (gameVersion !== BLITZ_GAME_VERSION) return t("Blitz needs game build {v}.", { v: BLITZ_GAME_VERSION });
+  if (!gameVersionAtLeast(gameVersion, BLITZ_GAME_VERSION)) {
+    return t("Blitz needs game build {v} or later.", { v: BLITZ_GAME_VERSION });
+  }
   return null;
 }
 

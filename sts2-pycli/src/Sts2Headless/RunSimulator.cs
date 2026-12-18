@@ -1953,6 +1953,16 @@ public partial class RunSimulator
     public Dictionary<string, object?> GetState() =>
         _gameThread.Submit(GetStateImpl);
 
+    // GH #2211: the shipped mod, hosted (<see cref="ModInHost"/>).
+    public Dictionary<string, object?> ModHost(int port) => _gameThread.Submit(() => ModInHost.Host(port));
+    public Dictionary<string, object?> ModMode(string mode) => _gameThread.Submit(() => ModInHost.SetMode(mode));
+    public Dictionary<string, object?> ModPump() => _gameThread.Submit(ModInHost.Pump);
+
+    public Dictionary<string, object?> ModBoard() =>
+        _gameThread.Submit(() => _runState == null
+            ? Error("No run in progress")
+            : ModInHost.Board(_runState.Players[0]));
+
     private Dictionary<string, object?> GetStateImpl()
     {
         try
@@ -9951,11 +9961,17 @@ public partial class RunSimulator
             if (optList.Count == 1 && minSelect >= 1 && !requireManualConfirmation)
                 return Task.FromResult<IEnumerable<CardModel>>(optList);
 
-            if (choiceCtx != null && choicePlayer != null)
-                return SignalledSelection(choiceCtx, choicePlayer, choiceOpts, optList, liveHandOptions,
+            Task<IEnumerable<CardModel>> pick = choiceCtx != null && choicePlayer != null
+                ? SignalledSelection(choiceCtx, choicePlayer, choiceOpts, optList, liveHandOptions,
                     minSelect, maxSelect, requireManualConfirmation,
-                    ctxPromptKey, ctxSource, ctxSourceModel, ctxCancelable);
-            return OpenPending(optList, minSelect, maxSelect, ctxPromptKey, ctxSource, ctxSourceModel, ctxCancelable);
+                    ctxPromptKey, ctxSource, ctxSourceModel, ctxCancelable)
+                : OpenPending(optList, minSelect, maxSelect, ctxPromptKey, ctxSource, ctxSourceModel, ctxCancelable);
+            // GH #2211: a hosted mod is asked for advice on the open pick, as
+            // the game's screen asks it, and learns the answer as the game
+            // tells it.
+            if (!ModInHost.Hosting) return pick;
+            ModInHost.PickOpened(optList, minSelect, maxSelect, ctxSource);
+            return ModInHost.AnnounceChoice(pick, optList, ctxSource);
         }
 
         // The real game's bracket around a context-taking selection

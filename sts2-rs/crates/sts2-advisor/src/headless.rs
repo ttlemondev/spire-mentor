@@ -185,6 +185,12 @@ fn translate_card(card: &Value, index: usize, hand: bool) -> Value {
             out[key] = v.clone();
         }
     }
+    if get(card, "will_retain") == true {
+        out["will_retain"] = json!(true);
+    }
+    if let Some(rider) = get(card, "tinker_time_rider").as_str() {
+        out["tinker_time_rider"] = json!(rider);
+    }
     if let Value::Object(stats) = get(card, "stats") {
         let clean: Map<String, Value> = stats
             .iter()
@@ -591,6 +597,9 @@ pub fn to_headless_combat_play(state: &Value) -> Result<Value, HeadlessError> {
         "discards_this_turn",
     ] {
         player_out[key] = get(player, key).clone();
+    }
+    if let Some(shivs) = get(player, "shivs_played_this_turn").as_i64() {
+        player_out["shivs_played_this_turn"] = json!(shivs.max(0));
     }
     let slot_count = get(run_state, "potion_slot_count");
     if is_int(slot_count) {

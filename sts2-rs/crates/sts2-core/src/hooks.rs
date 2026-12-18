@@ -4796,13 +4796,13 @@ fn relic_modify_damage_multiplicative(
     // cross-cutting refactor across 67+ literal sites.
     match relic.kind {
         crate::RelicKind::UndyingSigil => {
-            // Python `UndyingSigil.modify_damage_multiplicative`:
-            // halve damage when `target is owner and
-            // dealer is not None and dealer.current_hp <=
-            // dealer.doom`. The relic's owner is the player; the
-            // dealer must be a creature with at least as much
-            // Doom stack as remaining current_hp.
-            if owner != Some(ctx.target) {
+            // UndyingSigil.cs `ModifyDamageMultiplicative` (every build):
+            // halve a POWERED attack on the owner whose dealer is another
+            // creature with at least as much Doom as HP. It returns 1 for
+            // `!props.IsPoweredAttack()` and for `dealer == Owner.Creature`,
+            // so a doomed enemy's unpowered damage and the owner's own hits
+            // land in full.
+            if owner != Some(ctx.target) || owner == Some(ctx.dealer) || !ctx.props.is_powered() {
                 return DamageMul::ONE;
             }
             let Some(doom) = creature_power_amount(state, ctx.dealer, PowerKind::Doom) else {
@@ -26165,6 +26165,90 @@ mod tests {
         (state, CreatureRef::Enemy(cultist_uid))
     }
 
+    /// UndyingSigil.cs `ModifyDamageMultiplicative` halves only a POWERED
+    /// attack that a doomed creature OTHER than the owner aims at the owner:
+    ///
+    /// [decompiled C# omitted — see the cited path]
+    ///
+    /// An unpowered hit from a doomed enemy (a Thorns reflect, a power's
+    /// damage) lands in full, and so does the owner's own damage.
+    #[test]
+    fn undying_sigil_halves_only_a_doomed_enemys_powered_attack() {
+        let (mut state, enemy) = state_with_enemy_power(PowerKind::Doom, 48);
+        let relic = crate::Relic {
+            id: NonZeroU32::new(1).unwrap(),
+            kind: crate::RelicKind::UndyingSigil,
+            counter: 0,
+            is_wax: false,
+            is_melted: false,
+        };
+        state.relics.push(relic);
+        let mul = |state: &CombatState, dealer, props| {
+            let ctx = DamageCtx {
+                dealer,
+                target: CreatureRef::Player,
+                props,
+            };
+            super::relic_modify_damage_multiplicative(
+                state,
+                &relic,
+                Some(CreatureRef::Player),
+                &ctx,
+            )
+        };
+        assert_eq!(mul(&state, enemy, ValueProps::MOVE), DamageMul::HALF);
+        assert_eq!(
+            mul(&state, enemy, ValueProps::MOVE.union(ValueProps::UNPOWERED)),
+            DamageMul::ONE,
+            "an unpowered hit is not halved"
+        );
+        assert_eq!(
+            mul(&state, enemy, ValueProps::UNPOWERED),
+            DamageMul::ONE,
+            "nor is damage that is no move at all"
+        );
+
+        // The owner's own powered hit on themselves, with Doom >= HP.
+        state.player.current_hp = 3;
+        let id = NonZeroU32::new(2).unwrap();
+        state.powers.push(Power {
+            id,
+            kind: PowerKind::Doom,
+            amount: 5,
+            counter: 0,
+            applier: None,
+            skip_next_tick: false,
+        });
+        state.player.powers.push(PowerUid(id));
+        assert_eq!(
+            mul(&state, CreatureRef::Player, ValueProps::MOVE),
+            DamageMul::ONE,
+            "the owner's own hit is not halved"
+        );
+    }
+
+    /// The same through the damage pipeline: an unpowered hit a doomed enemy
+    /// lands on the Sigil's owner (a power's damage; the Thorns reflect takes
+    /// `apply_dealhploss`, which never ran this multiplier) costs its full
+    /// amount, a powered one half.
+    #[test]
+    fn undying_sigil_leaves_a_doomed_enemys_unpowered_damage_whole() {
+        for (props, lost) in [(ValueProps::UNPOWERED, 10), (ValueProps::MOVE, 5)] {
+            let (mut state, enemy) = state_with_enemy_power(PowerKind::Doom, 48);
+            state.relics.push(crate::Relic {
+                id: NonZeroU32::new(1).unwrap(),
+                kind: crate::RelicKind::UndyingSigil,
+                counter: 0,
+                is_wax: false,
+                is_melted: false,
+            });
+            state.player.current_hp = 50;
+            state.player.max_hp = 50;
+            let _ = crate::combat_loop::apply_damage_to_player(&mut state, enemy, 10, props, None);
+            assert_eq!(50 - state.player.current_hp, lost, "{props:?}");
+        }
+    }
+
     /// The board from bug report `wb-4eae3bad6ebd57f8`, reduced to the three
     /// listeners that move the Torch Head Amalgam's BEAM telegraph: the
     /// attacker's Strength and Weak, and the player's Vulnerable.
@@ -35710,8 +35794,8 @@ mod relic_kind_mask_drift {
 
     /// [`super::damage_modifier_breakdown`]'s relic rows, which hand each
     /// relic to its arm, against the `ListenerRef` walk that re-found every
-    /// relic by uid. A Doom stack on the player makes UndyingSigil halve the
-    /// player's self-damage, so the walk does produce relic rows.
+    /// relic by uid. A doomed enemy's attack on the player is halved by
+    /// UndyingSigil, so the walk does produce relic rows.
     #[test]
     fn breakdown_relic_rows_match_the_listener_walk() {
         use super::{
@@ -35748,7 +35832,8 @@ mod relic_kind_mask_drift {
         for base in &relic_battery() {
             for doom in [0, 5] {
                 let mut state = base.clone();
-                state.player.current_hp = 3;
+                let enemy = crate::CreatureUid::new(900).unwrap();
+                let mut enemy_powers = smallvec::SmallVec::new();
                 if doom > 0 {
                     let id = NonZeroU32::new(1).unwrap();
                     state.powers.push(crate::Power {
@@ -35759,11 +35844,24 @@ mod relic_kind_mask_drift {
                         applier: None,
                         skip_next_tick: false,
                     });
-                    state.player.powers.push(crate::PowerUid(id));
+                    enemy_powers.push(crate::PowerUid(id));
                 }
+                state.creatures.push(crate::Creature {
+                    id: enemy.0,
+                    current_hp: 3,
+                    max_hp: 3,
+                    block: 0,
+                    powers: enemy_powers,
+                    species: Some(crate::MonsterKind::ShrinkerBeetle),
+                    intent: None,
+                    intent_history: crate::IntentHistory::default(),
+                    monster_id: crate::MonsterId("ShrinkerBeetle"),
+                    ai: None,
+                });
+                state.enemy_uids.push(enemy);
                 for target in [CreatureRef::Player, CreatureRef::Nobody] {
                     let ctx = DamageCtx {
-                        dealer: CreatureRef::Player,
+                        dealer: CreatureRef::Enemy(enemy),
                         target,
                         props: ValueProps::MOVE,
                     };

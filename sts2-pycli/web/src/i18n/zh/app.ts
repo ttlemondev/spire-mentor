@@ -270,7 +270,7 @@ const zh: Record<string, string> = {
   "searching…": "搜索中…",
   "press H for a hint": "按 H 获取提示",
   "Dread needs the Rust engine.": "恐惧模式需要 Rust 引擎。",
-  "Dread needs game build {v}.": "恐惧模式需要游戏版本 {v}。",
+  "Dread needs game build {v} or later.": "恐惧模式需要游戏版本 {v} 或更高。",
   "card advisor stream ended without a result": "卡牌顾问的数据流结束但没有结果",
   "decision advisor stream ended without a result": "决策顾问的数据流结束但没有结果",
   "choice check stream ended without a result": "选择检查的数据流结束但没有结果",

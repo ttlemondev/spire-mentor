@@ -499,6 +499,42 @@ def test_following_a_play_keeps_the_mirror_in_step() -> None:
     assert advisor.stats["desyncs"] == 0
 
 
+def test_play_report_identifies_the_second_copy_in_hand() -> None:
+    world = _burning_pact_state()
+    advisor, _ = _advisor_on(world)
+    assert advisor.live is not None
+    hand = sts2_rs.state_to_dict(advisor.live.state)["deck"]["hand"]
+    slot = [i for i, c in enumerate(hand) if c["id"] == "STRIKE_IRONCLAD"][1]
+    advisor.on_world_action({**_played("STRIKE_IRONCLAD", 0), "card_index": slot})
+    assert advisor.live is not None
+    remaining = sts2_rs.state_to_dict(advisor.live.state)["deck"]["hand"]
+    assert [c["stable_idx"] for c in remaining] == [
+        c["stable_idx"] for i, c in enumerate(hand) if i != slot
+    ]
+
+
+def test_prepared_follows_the_committed_discard_on_the_next_board() -> None:
+    world = sts2_rs.build_scenario_state(
+        3, "Silent", ["PREPARED"] * 4 + ["DEFEND_SILENT"] * 6, 70, 70, [], "SHRINKER_BEETLE_WEAK"
+    )
+    advisor, state = _advisor_on(world)
+    slot = _hand_index(world, "PREPARED")
+    world.apply_step({"action": "play", "card_index": slot, "target_index": None})
+    advisor.on_world_action(_played("PREPARED"))
+    discard = _hand_index(world, "DEFEND_SILENT")
+    world.apply_step({"action": "choose", "selection": [discard]})
+    state["combat_log"] = [
+        {
+            "kind": "player_choice",
+            "choice_type": "CombatCard",
+            "cards": [{"id": "DEFEND_SILENT", "upgraded": False, "enchantment_amount": 0}],
+        }
+    ]
+    assert advisor.on_combat_board(sts2_rs.state_to_dict(world), state) is not None
+    assert advisor.stats["desyncs"] == 0
+    assert advisor.stats["seeds"] == 1
+
+
 def test_an_unfollowable_action_drops_rather_than_drifts() -> None:
     """An action with no machine form still invalidates the mirror.
 

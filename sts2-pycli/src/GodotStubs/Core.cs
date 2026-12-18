@@ -12,7 +12,22 @@ public class GodotObject
     // Real Godot signature: Error Connect(StringName, Callable, uint = 0). Referenced
     // by NDebugAudioManager.Play (Harmony-no-op'd in headless, but Harmony still
     // processes its IL, so this token must resolve on the stub).
-    public Error Connect(StringName signal, Callable callable, uint flags = 0) => Error.Ok;
+    //
+    // A SceneTreeTimer's Timeout has already fired by the time anyone can
+    // connect to it (CreateTimer fires at once, see SceneTree), so a callable
+    // connected to it never ran. With SceneTree.DeferConnectedTimeouts on, it
+    // is queued instead and runs on SceneTree.RunPendingTimeouts: the host
+    // turns that on only while it hosts the mod (GH #2211), whose retries are
+    // `CreateTimer(t).Connect(Timeout, ...)`. Off, nothing changes.
+    public Error Connect(StringName signal, Callable callable, uint flags = 0)
+    {
+        if (SceneTree.DeferConnectedTimeouts && this is SceneTreeTimer
+            && signal.ToString() == SceneTreeTimer.SignalName.Timeout.ToString())
+        {
+            SceneTree.QueueTimeout(callable);
+        }
+        return Error.Ok;
+    }
 
     // Real Godot signature: Variant CallDeferred(StringName, params Variant[]).
     // The RETURN TYPE is part of the method token, so a void stub does NOT
@@ -175,6 +190,37 @@ public class SceneTree : MainLoop
     }
 
     public Window Root { get; } = new Window();
+
+    /// <summary>GH #2211: queue the callables connected to a timer's Timeout
+    /// (see <see cref="GodotObject.Connect"/>). Off by default.</summary>
+    public static bool DeferConnectedTimeouts { get; set; }
+
+    private static readonly Queue<Callable> _pendingTimeouts = new();
+
+    internal static void QueueTimeout(Callable callable)
+    {
+        lock (_pendingTimeouts) _pendingTimeouts.Enqueue(callable);
+    }
+
+    /// <summary>Run the queued timeouts, and the ones they queue, up to
+    /// <paramref name="limit"/> callables; returns how many ran. Every timer
+    /// counts as elapsed: the host has no clock to wait on.</summary>
+    public static int RunPendingTimeouts(int limit = 1000)
+    {
+        int ran = 0;
+        while (ran < limit)
+        {
+            Callable next;
+            lock (_pendingTimeouts)
+            {
+                if (_pendingTimeouts.Count == 0) break;
+                next = _pendingTimeouts.Dequeue();
+            }
+            next.Call();
+            ran++;
+        }
+        return ran;
+    }
 }
 
 public class SceneTreeTimer : GodotObject

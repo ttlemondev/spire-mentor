@@ -352,10 +352,22 @@ impl AdvisorLog {
 }
 
 /// Every raw message from the mod, one JSON line each (`--record-requests`).
+///
+/// The shipped advisor records every session (GH #2214), so a live drift
+/// can be replayed offline (`mod_host_drift.py replay`). The live file is
+/// plain JSONL, so a crash loses at most the line in flight; [`Self::tidy`]
+/// compresses earlier sessions and keeps the newest few.
 #[derive(Debug)]
 pub struct RequestRecorder {
     pub path: PathBuf,
 }
+
+/// How many recorded sessions [`RequestRecorder::tidy`] keeps.
+pub const RECORDED_SESSIONS_KEPT: usize = 30;
+
+/// A recording untouched this long has no writer left: past the advisor's
+/// default idle timeout (1 h), the bridge is dead and the advisor gone.
+const RECORDING_SETTLED: std::time::Duration = std::time::Duration::from_hours(2);
 
 impl RequestRecorder {
     /// # Errors
@@ -366,6 +378,57 @@ impl RequestRecorder {
         Ok(Self {
             path: dir.join(format!("requests-{}.jsonl", utc_stamp())),
         })
+    }
+
+    /// Gzip the settled `requests-*.jsonl` files in `dir` (all but `current`)
+    /// and delete all but the newest `keep` recordings.
+    ///
+    /// A `.jsonl.gz` that already exists gets the file as one more gzip
+    /// member: a session that outlived its settle time and wrote on.
+    ///
+    /// # Errors
+    ///
+    /// The directory cannot be listed, or a file cannot be compressed.
+    pub fn tidy(dir: &Path, current: &Path, keep: usize) -> std::io::Result<()> {
+        let recordings = |dir: &Path| -> std::io::Result<Vec<PathBuf>> {
+            let mut out: Vec<PathBuf> = std::fs::read_dir(dir)?
+                .filter_map(Result::ok)
+                .map(|e| e.path())
+                .filter(|p| {
+                    p.file_name()
+                        .and_then(|n| n.to_str())
+                        .is_some_and(|n| n.starts_with("requests-") && n.contains(".jsonl"))
+                })
+                .collect();
+            out.sort();
+            Ok(out)
+        };
+        for path in recordings(dir)? {
+            let settled = std::fs::metadata(&path)
+                .and_then(|m| m.modified())
+                .ok()
+                .and_then(|t| t.elapsed().ok())
+                .is_some_and(|age| age >= RECORDING_SETTLED);
+            if path == current || path.extension().is_none_or(|e| e != "jsonl") || !settled {
+                continue;
+            }
+            let mut gz_name = path.clone().into_os_string();
+            gz_name.push(".gz");
+            let out = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(PathBuf::from(gz_name))?;
+            let mut enc = flate2::write::GzEncoder::new(out, flate2::Compression::default());
+            std::io::copy(&mut std::fs::File::open(&path)?, &mut enc)?;
+            enc.finish()?.sync_all()?;
+            std::fs::remove_file(&path)?;
+        }
+        let all = recordings(dir)?;
+        let old: Vec<&PathBuf> = all.iter().filter(|p| p.as_path() != current).collect();
+        for path in old.iter().take(old.len().saturating_sub(keep)) {
+            std::fs::remove_file(path)?;
+        }
+        Ok(())
     }
 
     fn write(&self, msg: &Value, log: &Logger) {
@@ -1511,6 +1574,65 @@ pub fn prune_tree(tree: &Value, min_visits: i64, max_nodes: usize) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// GH #2214: earlier sessions are gzipped (the replay reads them back
+    /// whole), the live one and a fresh one are left alone, and only the
+    /// newest `keep` survive.
+    #[test]
+    fn request_recorder_tidy_compresses_and_prunes() {
+        use std::io::Read as _;
+        let dir = std::env::temp_dir().join(format!(
+            "sts2-recorder-tidy-{}-{}",
+            std::process::id(),
+            utc_stamp()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let old = std::time::SystemTime::now() - std::time::Duration::from_hours(3);
+        let write = |name: &str, settled: bool| {
+            let p = dir.join(name);
+            std::fs::write(&p, format!("{{\"n\":\"{name}\"}}\n")).unwrap();
+            if settled {
+                std::fs::File::options()
+                    .write(true)
+                    .open(&p)
+                    .unwrap()
+                    .set_modified(old)
+                    .unwrap();
+            }
+            p
+        };
+        write("requests-20261201-000000.jsonl", true);
+        let two = write("requests-20261202-000000.jsonl", true);
+        let fresh = write("requests-20261203-000000.jsonl", false);
+        let current = write("requests-20261204-000000.jsonl", true);
+        write("advisor-20261201.jsonl", true);
+
+        RequestRecorder::tidy(&dir, &current, 2).unwrap();
+
+        let mut names: Vec<String> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        assert_eq!(
+            names,
+            [
+                "advisor-20261201.jsonl",
+                "requests-20261202-000000.jsonl.gz",
+                "requests-20261203-000000.jsonl",
+                "requests-20261204-000000.jsonl",
+            ]
+        );
+        assert!(!two.exists() && fresh.exists() && current.exists());
+        let mut text = String::new();
+        flate2::read::MultiGzDecoder::new(
+            std::fs::File::open(dir.join("requests-20261202-000000.jsonl.gz")).unwrap(),
+        )
+        .read_to_string(&mut text)
+        .unwrap();
+        assert_eq!(text, "{\"n\":\"requests-20261202-000000.jsonl\"}\n");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     /// GH #2093: the save's revealed epochs invert to the engine's locks, by
     /// the board's build; no field means "leave the state alone".

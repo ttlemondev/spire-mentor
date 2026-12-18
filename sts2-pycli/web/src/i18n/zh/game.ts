@@ -34,7 +34,7 @@ const table: Record<string, string> = {
   "Dread": "恐惧",
   "Blitz": "极速",
   "Blitz needs the Rust engine.": "极速模式需要 Rust 引擎。",
-  "Blitz needs game build {v}.": "极速模式需要游戏版本 {v}。",
+  "Blitz needs game build {v} or later.": "极速模式需要游戏版本 {v} 或更高。",
   "Blitz ascension 0 · no modifiers": "极速进阶 0 · 无进阶调整",
   "Blitz A{n}": "极速 A{n}",
   "Dread, {dominion}": "恐惧，{dominion}",

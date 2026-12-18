@@ -1415,3 +1415,41 @@ fn scourge_reads_its_upgrade_after_the_doom() {
         assert_eq!(state.player.hand.len(), 2, "{v:?}: drew the upgraded 2");
     }
 }
+
+/// `Rampage.OnPlay` reads `DynamicVars["Increase"]` AFTER its awaited attack
+/// (Rampage.cs:46-50). A dampened Rampage+ whose hit kills the Dampen caster
+/// is re-upgraded first (DampenPower.cs `AfterRemoved`), so it grows by the
+/// upgraded Increase (10 in v0.111.0, Rampage.cs:63).
+#[test]
+fn rampage_reads_its_increase_after_the_attack() {
+    let mut state = fresh(V111, CharacterId::Ironclad);
+    let caster = add_enemy(&mut state, 2, 1);
+    let _survivor = add_enemy(&mut state, 3, 100);
+    let rampage = new_card(&mut state, CardId::Rampage, true);
+    state.player.hand.push(rampage);
+    sts2_core::monster_power_effects::install_dampen_power_handlers();
+    let player = state.player.creature_uid.expect("player");
+    sts2_core::card_effects::apply_power_to_creature(&mut state, player, PowerKind::Dampen, 1);
+    let pid = state
+        .powers
+        .iter()
+        .find(|p| p.kind == PowerKind::Dampen)
+        .map(|p| p.id)
+        .expect("Dampen applied");
+    state.powers.get_mut_by_id(pid).expect("Dampen").applier = Some(caster);
+    let _ = sts2_core::monster_power_effects::dispatch_after_applied_for_power(
+        &mut state,
+        player,
+        PowerKind::Dampen,
+        Some(caster),
+    );
+    let card = |state: &CombatState| state.cards[rampage.0.get() as usize - 1];
+    assert!(!card(&state).upgraded, "dampened");
+    let _ = sts2_core::combat_loop::play_card(&mut state, 0, Some(0));
+    assert_eq!(hp_of(&state, caster), 0, "Rampage killed the caster");
+    assert!(card(&state).upgraded, "re-upgraded");
+    assert_eq!(
+        card(&state).combat_var(sts2_core::cards::VarKey::RampageDamage),
+        10
+    );
+}

@@ -413,6 +413,33 @@ fn an_ovicopter_fight_rebuilds_with_its_egg_slots() {
     assert_eq!(slots, [Some(3), Some(4), Some(5)]);
 }
 
+/// `LivingFogNormal.Slots = [bomb1..bomb5, livingFog]`: a rebuilt Living Fog
+/// holds slot 5 and the listed living Gas Bombs the bottom bomb slots, so its
+/// next BLOAT takes the lowest free slot and stops at five living bombs.
+#[test]
+fn a_living_fog_fight_rebuilds_with_its_bomb_slots() {
+    sts2_content::cards::dispatch::ensure_installed();
+    let mut value = small_fight(&["STRIKE_IRONCLAD"]);
+    let enemy = |kind: &str, uid: i32, mv: &str| {
+        serde_json::json!({"kind": kind, "uid": uid, "hp": 20, "max_hp": 20, "block": 0,
+            "powers": [], "intents": [], "intent_history": [], "move_state": mv,
+            "is_dead": false, "is_escaped": false})
+    };
+    value["encounter"] = serde_json::json!([
+        enemy("GasBomb", 1, "EXPLODE_MOVE"),
+        enemy("GasBomb", 2, "EXPLODE_MOVE"),
+        enemy("LivingFog", 3, "BLOAT_MOVE")
+    ]);
+    let state = state_from_json_str(&value.to_string()).expect("rebuilds");
+    let slots: Vec<Option<u8>> = state
+        .enemy_uids
+        .iter()
+        .map(|uid| state.enemy_slot(*uid))
+        .collect();
+    assert_eq!(slots, [Some(0), Some(1), Some(5)]);
+    assert_eq!(state.first_free_enemy_slot(5), Some(2));
+}
+
 /// `FabricatorNormal.Slots = [bot1, bot2, fabricator, bot3, bot4]`: a
 /// rebuilt Fabricator holds slot 2, as it does from combat entry, also when
 /// the wire names no encounter (the Spire Bench referee view). Left

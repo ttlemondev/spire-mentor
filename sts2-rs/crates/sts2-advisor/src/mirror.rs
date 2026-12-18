@@ -662,7 +662,7 @@ pub fn with_reported_corpses(world_wire: &Value, seeded: Value) -> Value {
 fn derived_relic_counter(wire: &Value, id: &str) -> bool {
     match id {
         "RED_SKULL" | "TOY_BOX" => true,
-        "RIPPLE_BASIN" | "BRILLIANT_SCARF" => {
+        "RIPPLE_BASIN" | "BRILLIANT_SCARF" | "ART_OF_WAR" => {
             mget(obj(wire, "player"), "cards_played_this_turn").is_array()
         }
         _ => false,

@@ -304,6 +304,13 @@ fn teammate_reachable(path: &str) -> bool {
     path.starts_with("$.encounter") || path.starts_with("$.allies")
 }
 
+// A contemporary game snapshot reports this count even after a skipped play.
+fn restore_reported_shivs(state: &mut CombatState, wire: &Value) {
+    if let Some(n) = wire["player"]["shivs_played_this_turn"].as_u64() {
+        state.player.shivs_played_this_turn = n as u32;
+    }
+}
+
 /// The hidden state a rebuild from `wire` carries over.
 fn carry_for(wire: &Value, enemy_slots: Vec<Option<usize>>) -> Carry {
     Carry {
@@ -948,6 +955,7 @@ impl CombatMirror {
             return Ok(desyncs);
         }
 
+        restore_reported_shivs(&mut fresh.state, wire);
         // The carried AI may name a move the board's own did not.
         mirror_state::reprime_unshown_amounts(&mut fresh.state);
         mirror_state::rampage_growth_as_var(&mut fresh.state);
@@ -1057,6 +1065,7 @@ impl CombatMirror {
         // board most often means the enemy model was the wrong part.
         // Best-effort by definition: a refused salvage leaves the bare reseed.
         let _ = mirror_state::transplant_hidden(&mut fresh.state, &stale.state, carry);
+        restore_reported_shivs(&mut fresh.state, wire);
         let mut pairs = None;
         if let Ok(carried) = to_value(&stale.state) {
             let slots = mirror_state::alignment_in_fresh_order(

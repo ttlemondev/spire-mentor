@@ -432,6 +432,7 @@ pub struct ParsedPlayer {
     /// The v0.113.0 Wuppy pet (`$.player.wuppy`), in the Osty's shape.
     pub wuppy: Option<ParsedOsty>,
     pub cards_played_this_turn: Option<[u32; 6]>,
+    pub shivs_played_this_turn: Option<u32>,
     /// Run gold. Optional — older producers omit it. Gates in-combat relic
     /// hooks (SealOfGold spends 5 gold for +1 energy at every player turn
     /// start); rebuilt without it the hook could never fire — 90 of the 178
@@ -1765,6 +1766,9 @@ fn parse_player<V: WireValue>(d: &V) -> WireResult<ParsedPlayer> {
     // (rung-3 stall vs Ceremonial Beast, 2026-07-12). Absent → zeros, so
     // wire producers that don't track it (bridge) stay valid.
     let cards_played_this_turn = parse_play_buckets(d, "$.player")?;
+    let shivs_played_this_turn = extract_optional(d, "shivs_played_this_turn")
+        .map(|_| extract_u32(d, "$.player", "shivs_played_this_turn"))
+        .transpose()?;
 
     let bound_card_played_this_turn = match extract_optional(d, "bound_card_played_this_turn") {
         Some(v) => v.as_bool().ok_or_else(|| {
@@ -1812,6 +1816,7 @@ fn parse_player<V: WireValue>(d: &V) -> WireResult<ParsedPlayer> {
         osty,
         wuppy,
         cards_played_this_turn,
+        shivs_played_this_turn,
         gold,
         bound_card_played_this_turn,
         hp_lost_this_turn,
@@ -3328,13 +3333,8 @@ fn build_card(
     // invisible to every card-type-gated surface (CuriousPower's own Power
     // discount, targeting legality).
     //
-    // The RIDER still cannot be recovered from any live producer. It is a
-    // public `[SavedProperty]` on the C# side (`MadScience.cs:125-137`
-    // `TinkerTimeRider`), so the mod only has to put its enum name on the Card
-    // object as `tinker_time_rider` (`"Curious"`, `"Improvement"`, …) and the
-    // `tinker_time_rider` key parsed above picks it up with no further change
-    // here. Until then a live Power-mode MadScience reconstructs with the
-    // correct type and cost but no rider effect.
+    // The live bridge now sends MadScience.cs:125-137 TinkerTimeRider by
+    // enum name. Older snapshots still lack the rider, so keep the fallback.
     if card_id == CardId::MadScience {
         use sts2_content::cards::colorless::{
             mad_science_variant_of, set_mad_science_variant, TinkerTimeRider,
@@ -4383,6 +4383,9 @@ pub fn state_from_dict_impl(parsed: &ParsedState) -> WireResult<CoreCombatState>
     if let Some(buckets) = parsed.player.cards_played_this_turn {
         state.player.cards_played_this_turn = buckets;
     }
+    if let Some(count) = parsed.player.shivs_played_this_turn {
+        state.player.shivs_played_this_turn = count;
+    }
     // GH #370. `card_plays_started_this_turn` gates card LEGALITY, not damage:
     // `SlothPower.ShouldPlay` returns `_cardsPlayedThisTurn < Amount` and
     // `RingingPower.ShouldPlay` refuses an afflicted card once any play has
@@ -4509,6 +4512,10 @@ pub fn state_from_dict_impl(parsed: &ParsedState) -> WireResult<CoreCombatState>
         // after an Attack gave the turn-end block anyway (GH #989).
         if r.kind == RelicKind::RippleBasin && r.counter.is_none() {
             counter = attacks_this_turn(parsed.player.cards_played_this_turn);
+        }
+        if r.kind == RelicKind::ArtOfWar && r.counter.is_none() {
+            // Bit 0 records whether the player has attacked this turn.
+            counter = i32::from(attacks_this_turn(parsed.player.cards_played_this_turn) > 0);
         }
         // Brilliant Scarf's counter is the turn's card plays; C# hides it
         // once the free fifth card has been played (`ShowCounter`), so a
@@ -5413,6 +5420,40 @@ pub fn state_from_dict_impl(parsed: &ParsedState) -> WireResult<CoreCombatState>
         }
         if let Some((_, uid)) = live.iter().find(|(i, _)| *i == ovi_pos) {
             state.set_enemy_slot(*uid, OVICOPTER_SLOT);
+        }
+    }
+
+    // --- Living Fog bomb slots ---
+    //
+    // `LivingFogNormal.Slots = ["bomb1", .., "bomb5", "livingFog"]`: the fog
+    // holds slot 5 and BLOAT gives each Gas Bomb the LOWEST slot no living
+    // enemy holds (`EncounterModel.GetNextSlot`, `FirstOrDefault`).
+    // `living_fog_bloat_effect` reads the free slot from `enemy_slot()`:
+    // left unstamped, every bomb slot looks free and a sixth living bomb is
+    // summoned. The bombs' exact slots are not on the wire; the k listed
+    // living bombs take the bottom k bomb slots in order (exact unless a
+    // lower bomb died while a higher one lived). Same best-effort contract
+    // as the Ovicopter stamp above.
+    if let Some(fog_pos) = parsed
+        .encounter
+        .iter()
+        .position(|e| e.kind == MonsterKind::LivingFog && !e.is_dead && !e.is_escaped)
+    {
+        const LIVING_FOG_SLOT: u8 = 5;
+        let mut bombs = 0u8;
+        for ((i, e), uid) in parsed
+            .encounter
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| !e.is_escaped)
+            .zip(enemy_uids.iter())
+        {
+            if i == fog_pos {
+                state.set_enemy_slot(*uid, LIVING_FOG_SLOT);
+            } else if !e.is_dead && e.kind == MonsterKind::GasBomb && bombs < LIVING_FOG_SLOT {
+                state.set_enemy_slot(*uid, bombs);
+                bombs += 1;
+            }
         }
     }
 
